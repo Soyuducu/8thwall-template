@@ -11,6 +11,7 @@
   const debug = new URL(location.href).searchParams.get('debug') === '1'
   const debugPanel = document.getElementById('playback-debug')
   const states = new Map()
+  let audioContext = null
   let config, scene, camera, selected = null, foundSequence = 0, fatal = false
   let activeAttack = null
   let tapStart = null
@@ -150,6 +151,11 @@
       const animationKey = label + '.animation'
       const clip = animationClip(animation.clip ?? 0, animationKey + '.clip')
       const sequence = animationSequence(animation.sequence, animationKey + '.sequence')
+      const cycleAudio = audioSettings(animation.cycleAudio, animationKey + '.cycleAudio')
+      if (cycleAudio && (!sequence || animation.loop === false || animation.attackOnTap !== undefined ||
+          animation.audio || sequence.some(step => step.audio || step.audioStartTime))) {
+        throw new Error(animationKey + '.cycleAudio requires an automatic looping sequence with one soundtrack')
+      }
       const attackClip = animation.attackOnTap
       const tapAttackIndex = attackClip === undefined ? -1 : sequence?.findIndex(step => step.clip === attackClip)
       if (attackClip !== undefined && !(tapAttackIndex >= 0)) {
@@ -190,7 +196,7 @@
           loop: boolean(animation.loop, true, label + '.animation.loop'),
           restartOnFound: boolean(animation.restartOnFound, false, label + '.animation.restartOnFound'),
           audio: audioSettings(animation.audio, animationKey + '.audio'),
-          sequence, tapAttackIndex,
+          sequence, tapAttackIndex, cycleAudio,
         },
       }]
     })
@@ -260,7 +266,8 @@
 
   function canRetryAudio(state) {
     return (!activeAttack || state === activeAttack) &&
-      state.anchor?.visible && state.action && state.sound?.status === 'blocked'
+      state.anchor?.visible && state.action &&
+      (state.sound?.status === 'blocked' || (state.cycle?.buffer && audioContext.state !== 'running'))
   }
 
   function refreshAudioButton() {
@@ -273,10 +280,62 @@
     startButton.hidden = false
     return new Promise(resolve => {
       startButton.addEventListener('click', () => {
+        if (audioContext) audioContext.resume().catch(error => console.warn('Audio unlock failed', error))
         startButton.hidden = true
         resolve()
       }, {once: true})
     })
+  }
+
+  // The Unity event at the start of the first state restarts one continuous recording.
+  // Use the audio clock for all poses, including the two intermediate crossfades.
+  async function loadCycleAudio(state, track) {
+    state.cycle = {track, buffer: null, source: null, failed: false}
+    const cycle = state.cycle
+    try {
+      const AudioContext = window.AudioContext || window.webkitAudioContext
+      if (!audioContext) {
+        audioContext = new AudioContext()
+        audioContext.addEventListener('statechange', refreshAudioButton)
+      }
+      const response = await fetch(track.url, {signal: window.AbortSignal?.timeout?.(30000)})
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      cycle.buffer = await audioContext.decodeAudioData(await response.arrayBuffer())
+      cycle.gain = audioContext.createGain()
+      cycle.gain.gain.value = track.volume
+      cycle.gain.connect(audioContext.destination)
+    } catch (error) {
+      cycle.failed = true
+      cycle.buffer = null
+      console.warn('Could not load cycle audio:', track.url, error)
+    }
+    refreshAudioButton()
+  }
+
+  function updateCycle(state, delta) {
+    const {cycle, mixer, sequence} = state
+    const speed = state.item.animation.speed
+    if (cycle.failed) return advanceSequence(state, delta)
+    if (!cycle.buffer || audioContext.state !== 'running') return
+    if (!cycle.source) {
+      if (cycle.buffer.duration < sequence.period) {
+        cycle.failed = true
+        console.warn('Recording is shorter than the animation cycle:', cycle.track.url)
+        return
+      }
+      const source = audioContext.createBufferSource()
+      source.buffer = cycle.buffer
+      source.loop = true
+      source.loopEnd = sequence.period
+      source.playbackRate.value = speed
+      source.connect(cycle.gain)
+      const start = audioContext.currentTime
+      source.start(start, mixer.time % sequence.period)
+      cycle.source = source
+      cycle.origin = start - mixer.time / speed
+    }
+    const elapsed = audioContext.currentTime - cycle.origin
+    advanceSequence(state, Math.max(0, elapsed - mixer.time / speed))
   }
 
   function loadSound(state, audio) {
@@ -324,6 +383,12 @@
   }
 
   function stopSound(state) {
+    const cycle = state.cycle
+    if (cycle?.source) {
+      cycle.source.stop()
+      cycle.source.disconnect()
+      cycle.source = null
+    }
     const sound = state.sound
     if (!sound) return
     if (sound.request) clearTimeout(sound.request.timeout)
@@ -403,6 +468,7 @@
   }
 
   function updateAnimation(state, delta) {
+    if (state.cycle) return updateCycle(state, delta)
     if (state.sequence) {
       if (canStartSound(state)) playSound(state)
       advanceSequence(state, delta)
@@ -421,7 +487,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v13 · frame ' + frameCount]
+    const lines = ['AR v15 · frame ' + frameCount]
     for (const state of states.values()) {
       if (!state.tracked && !state.content) continue
       const clip = state.action?.getClip()
@@ -431,6 +497,11 @@
         ? (state.sequence.index + 1) + '/' + state.sequence.steps.length + ' · ' : ''
       lines.push(clip ? step + clip.name + ': ' + state.action.time.toFixed(2) + ' / ' +
         clip.duration.toFixed(2) + ' s' : state.error || (state.content ? 'No animation' : 'Loading model'))
+      if (state.cycle && state.sequence) {
+        const {source, failed, buffer} = state.cycle
+        const status = failed ? 'error' : source ? audioContext.state : buffer ? 'ready' : 'loading'
+        lines.push('Cycle audio: ' + status + ' · ' + (state.mixer.time % state.sequence.period).toFixed(3) + ' s')
+      }
       if (state.sound) {
         const {element, track, status, error} = state.sound
         lines.push('Audio: ' + (track ? track.url + ' · ' : '') + status + ' · ' + element.currentTime.toFixed(2) + ' s' +
@@ -682,7 +753,8 @@
         action.clampWhenFinished = true
         return {...step, action, duration: clip.duration / step.speed}
       })
-      state.sequence = {steps, index: -1, outgoing: null, finished: false}
+      const period = steps.reduce((total, step) => total + step.duration * step.exitTime, 0)
+      state.sequence = {steps, period, index: -1, outgoing: null, finished: false}
       enterSequenceStep(state, 0, false)
       return
     }
@@ -962,7 +1034,11 @@
       for (const item of config.items) await addTarget(item)
       if (typeof Audio === 'function') {
         for (const state of states.values()) {
-          const {enabled, speed, audio, sequence} = state.item.animation
+          const {enabled, speed, audio, sequence, cycleAudio} = state.item.animation
+          if (enabled && speed > 0 && cycleAudio?.volume > 0) {
+            loadCycleAudio(state, cycleAudio)
+            continue
+          }
           const firstTrack = sequence ? sequence.find(step => step.audio?.volume > 0)?.audio : audio
           if (enabled && speed > 0 && firstTrack?.volume > 0) loadSound(state, firstTrack)
         }
@@ -1057,6 +1133,10 @@
   resumeButton?.addEventListener('click', () => {
     for (const state of states.values()) {
       if (!canRetryAudio(state)) continue
+      if (state.cycle) {
+        audioContext.resume().catch(error => console.warn('Could not resume audio', error))
+        continue
+      }
       if (!state.sequence) restartAnimation(state)
       playSound(state)
     }

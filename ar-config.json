@@ -103,19 +103,29 @@
       }
     },
     {
-      "enabled": false,
-      "label": "Third model",
+      "enabled": true,
+      "label": "Mountain Troll",
       "targetJson": "image-targets/marker3.json",
-      "modelUrl": "assets/model3.glb",
-      "size": 0.65,
+      "modelUrl": "assets/MountainTroll.glb",
+      "size": 1.2,
+      "diffuseFill": 1.25,
+      "markerKey": {
+        "intensity": 1.05,
+        "direction": {"x": -0.3, "y": -0.75, "z": 1}
+      },
       "rotationDegrees": {"x": 90, "y": 0, "z": 0},
-      "offset": {"x": 0, "y": 0, "z": 0},
+      "offset": {"x": 0, "y": 0, "z": 0.0075},
       "animation": {
         "enabled": true,
-        "clip": 0,
         "speed": 1,
         "loop": true,
-        "restartOnFound": false
+        "restartOnFound": false,
+        "cycleAudio": {"url": "assets/mountain-troll-new2026.mp3", "volume": 1},
+        "sequence": [
+          {"clip": "idleBase_01", "speed": 1, "exitTime": 0.96875, "blend": 0.25},
+          {"clip": "idleSpecial_01", "speed": 1, "exitTime": 0.9791666666666666, "blend": 0.25},
+          {"clip": "Attack_01", "speed": 1, "exitTime": 0.984375, "blend": 0.25}
+        ]
       }
     }
   ]
