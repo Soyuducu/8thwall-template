@@ -1,0 +1,159 @@
+{
+  "version": 2,
+  "displayMode": "multiple",
+  "preloadModels": false,
+  "lighting": {
+    "ambient": {"color": "#ffffff", "intensity": 0},
+    "hemisphere": {
+      "skyColor": "#ffffff",
+      "groundColor": "#666666",
+      "intensity": 1.2
+    },
+    "directional": [
+      {
+        "color": "#ffffff",
+        "intensity": 0.8,
+        "position": {"x": 1, "y": 2, "z": 3},
+        "target": {"x": 0, "y": 0, "z": 0}
+      }
+    ]
+  },
+  "items": [
+    {
+      "enabled": true,
+      "label": "First model",
+      "targetJson": "image-targets/custom.json",
+      "modelUrl": "assets/model.glb",
+      "size": 0.65,
+      "rotationDegrees": {"x": 90, "y": 0, "z": 0},
+      "offset": {"x": 0, "y": 0, "z": 0},
+      "animation": {
+        "enabled": true,
+        "clip": 0,
+        "speed": 1,
+        "loop": true,
+        "restartOnFound": false
+      }
+    },
+    {
+      "enabled": true,
+      "label": "Jotun",
+      "targetJson": "image-targets/marker2.json",
+      "modelUrl": "assets/model2_test.glb",
+      "fur": {
+        "material": "Troll_fur_01Mat",
+        "alphaMap": "assets/jotun-fur-alpha.png",
+        "vertexCount": 9478,
+        "rows": [
+          {"start": 703, "count": 18, "tipOffset": {"x": -0.07, "y": 0.13, "z": 0}, "tipOpacity": 0.88},
+          {"start": 757, "count": 23, "tipOffset": {"x": 0.05, "y": -0.14, "z": 0}, "tipOpacity": 0.89},
+          {"start": 2527, "count": 17, "tipOffset": {"x": -0.07, "y": 0.14, "z": 0}, "tipOpacity": 0.86},
+          {"start": 2658, "count": 18, "tipOffset": {"x": 0.05, "y": 0.14, "z": 0}, "tipOpacity": 0.87},
+          {"start": 2900, "count": 28, "tipOffset": {"x": -0.055, "y": -0.11, "z": 0}, "tipOpacity": 0.91},
+          {"start": 3810, "count": 17, "tipOffset": {"x": 0.045, "y": -0.12, "z": 0}, "tipOpacity": 0.9},
+          {"start": 4595, "count": 12, "tipOffset": {"x": 0.065, "y": 0.15, "z": 0}, "tipOpacity": 0.85},
+          {"start": 4639, "count": 17, "tipOffset": {"x": -0.055, "y": -0.135, "z": 0}, "tipOpacity": 0.9},
+          {"start": 5272, "count": 18, "tipOffset": {"x": 0.07, "y": 0.13, "z": 0}, "tipOpacity": 0.88},
+          {"start": 5326, "count": 23, "tipOffset": {"x": -0.05, "y": -0.14, "z": 0}, "tipOpacity": 0.89},
+          {"start": 7096, "count": 17, "tipOffset": {"x": 0.07, "y": 0.14, "z": 0}, "tipOpacity": 0.86},
+          {"start": 7227, "count": 18, "tipOffset": {"x": -0.05, "y": 0.14, "z": 0}, "tipOpacity": 0.87},
+          {"start": 7469, "count": 28, "tipOffset": {"x": 0.055, "y": -0.11, "z": 0}, "tipOpacity": 0.91},
+          {"start": 8379, "count": 17, "tipOffset": {"x": -0.045, "y": -0.12, "z": 0}, "tipOpacity": 0.9},
+          {"start": 9164, "count": 12, "tipOffset": {"x": -0.065, "y": 0.15, "z": 0}, "tipOpacity": 0.85},
+          {"start": 9208, "count": 17, "tipOffset": {"x": 0.055, "y": -0.135, "z": 0}, "tipOpacity": 0.9}
+        ]
+      },
+      "diffuseFill": 1.25,
+      "markerKey": {
+        "intensity": 1.05,
+        "direction": {"x": -0.3, "y": -0.75, "z": 1}
+      },
+      "roughnessFloor": {
+        "troll_01_AlbedMat": 0.45,
+        "Troll_fur_01Mat": 0.5
+      },
+      "size": 1.2,
+      "rotationDegrees": {"x": 90, "y": 45, "z": 0},
+      "offset": {"x": 0.04033289, "y": 0.01270031, "z": 0.0075},
+      "animation": {
+        "enabled": true,
+        "speed": 1,
+        "loop": true,
+        "restartOnFound": false,
+        "attackOnTap": "attak_01",
+        "sequence": [
+          {
+            "clip": "idle_base",
+            "speed": 0.8,
+            "exitTime": 0.86724746,
+            "blend": 0.651443,
+            "audio": {"url": "assets/troll.mp3", "volume": 1}
+          },
+          {"clip": "idle_turn", "speed": 0.7, "exitTime": 0.86520946, "blend": 0.6149483},
+          {"clip": "idle_base", "speed": 0.7, "exitTime": 0.86456865, "blend": 0.66675043},
+          {
+            "clip": "attak_01",
+            "speed": 0.6,
+            "exitTime": 0.8840257,
+            "blend": 0.8736291,
+            "audioStartTime": 0.8,
+            "audio": {"url": "assets/troll_attack.mp3", "volume": 1}
+          }
+        ]
+      }
+    },
+    {
+      "enabled": true,
+      "label": "Mountain Troll",
+      "targetJson": "image-targets/marker3.json",
+      "modelUrl": "assets/MountainTroll.glb",
+      "size": 1.2,
+      "diffuseFill": 1.25,
+      "markerKey": {
+        "intensity": 1.05,
+        "direction": {"x": -0.3, "y": -0.75, "z": 1}
+      },
+      "rotationDegrees": {"x": 90, "y": 0, "z": 0},
+      "offset": {"x": 0, "y": 0, "z": 0.0075},
+      "animation": {
+        "enabled": true,
+        "speed": 1,
+        "loop": true,
+        "restartOnFound": false,
+        "cycleAudio": {"url": "assets/mountain-troll-new2026.mp3", "volume": 1},
+        "sequence": [
+          {"clip": "idleBase_01", "speed": 1, "exitTime": 0.96875, "blend": 0.25},
+          {"clip": "idleSpecial_01", "speed": 1, "exitTime": 0.9791666666666666, "blend": 0.25},
+          {"clip": "Attack_01", "speed": 1, "exitTime": 0.984375, "blend": 0.25}
+        ]
+      }
+    },
+    {
+      "enabled": true,
+      "label": "Forest Troll",
+      "targetJson": "image-targets/marker4.json",
+      "modelUrl": "assets/ForestTroll.glb?v=17",
+      "size": 1.2,
+      "diffuseFill": 1.25,
+      "markerKey": {
+        "intensity": 1.05,
+        "direction": {"x": -0.3, "y": -0.75, "z": 1}
+      },
+      "rotationDegrees": {"x": 90, "y": 0, "z": 0},
+      "offset": {"x": 0, "y": 0, "z": 0.0075},
+      "animation": {
+        "enabled": true,
+        "speed": 1,
+        "loop": true,
+        "restartOnFound": false,
+        "cycleAudio": {"url": "assets/forest-troll.mp3", "volume": 1},
+        "sequence": [
+          {"clip": "Idle_01", "speed": 1, "exitTime": 0.9791666666666666, "blend": 0.25},
+          {"clip": "Idle_02", "speed": 1, "exitTime": 0.9741379310344828, "blend": 0.25},
+          {"clip": "Idle_01_special", "speed": 1, "exitTime": 0.9791666666666666, "blend": 0.25, "loopDuringBlend": true},
+          {"clip": "Attack_01", "speed": 1, "exitTime": 0.9558823529411765, "blend": 0.25}
+        ]
+      }
+    }
+  ]
+}
