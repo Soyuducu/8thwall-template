@@ -1,0 +1,23 @@
+{
+  "type": "PLANAR",
+  "properties": {
+    "left": 0,
+    "top": 14,
+    "width": 632,
+    "height": 843,
+    "isRotated": false,
+    "originalWidth": 632,
+    "originalHeight": 870
+  },
+  "imagePath": "image-targets/marker4_luminance.jpg",
+  "metadata": null,
+  "name": "marker4",
+  "resources": {
+    "originalImage": "marker4_original.jpg",
+    "croppedImage": "marker4_cropped.jpg",
+    "thumbnailImage": "marker4_thumbnail.jpg",
+    "luminanceImage": "marker4_luminance.jpg"
+  },
+  "created": 1797441472236,
+  "updated": 1797441472236
+}

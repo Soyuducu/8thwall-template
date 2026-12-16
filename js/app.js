@@ -109,6 +109,7 @@
       return {
         clip: animationClip(step.clip, key + '.clip'), speed, exitTime,
         blend: finite(step.blend, 0, key + '.blend', 0),
+        loopDuringBlend: boolean(step.loopDuringBlend, false, key + '.loopDuringBlend'),
         audioStartTime: finite(step.audioStartTime, 0, key + '.audioStartTime', 0),
         audio: step.audio === undefined ? undefined : audioSettings(step.audio, key + '.audio'),
       }
@@ -487,7 +488,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v15 · frame ' + frameCount]
+    const lines = ['AR v16 · frame ' + frameCount]
     for (const state of states.values()) {
       if (!state.tracked && !state.content) continue
       const clip = state.action?.getClip()
@@ -749,8 +750,13 @@
         if (!(clip?.duration > 0)) throw new Error('Animation not found: “' + step.clip + '”')
         // The same imported clip can represent distinct Unity states with different speeds.
         const stateClip = new THREE.AnimationClip(clip.name, clip.duration, clip.tracks, clip.blendMode)
-        const action = mixer.clipAction(stateClip).setLoop(THREE.LoopOnce, 1)
-        action.clampWhenFinished = true
+        // Unity can wrap the outgoing clip before its crossfade finishes.
+        const action = mixer.clipAction(stateClip)
+        if (step.loopDuringBlend) action.setLoop(THREE.LoopRepeat, Infinity)
+        else {
+          action.setLoop(THREE.LoopOnce, 1)
+          action.clampWhenFinished = true
+        }
         return {...step, action, duration: clip.duration / step.speed}
       })
       const period = steps.reduce((total, step) => total + step.duration * step.exitTime, 0)
