@@ -132,7 +132,7 @@
       "enabled": true,
       "label": "Forest Troll",
       "targetJson": "image-targets/marker4.json",
-      "modelUrl": "assets/ForestTroll.glb",
+      "modelUrl": "assets/ForestTroll.glb?v=17",
       "size": 1.2,
       "diffuseFill": 1.25,
       "markerKey": {

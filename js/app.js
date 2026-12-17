@@ -488,7 +488,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v16 · frame ' + frameCount]
+    const lines = ['AR v17 · frame ' + frameCount]
     for (const state of states.values()) {
       if (!state.tracked && !state.content) continue
       const clip = state.action?.getClip()
@@ -656,7 +656,6 @@
   function applyMaterialSettings(root, state) {
     const {roughnessFloor, diffuseFill, markerKey} = state.item
     const keyIntensity = markerKey?.intensity ?? 0
-    if (!roughnessFloor.size && !diffuseFill && !keyIntensity && !state.furAlphaMap) return
     const keyDirection = state.markerKeyWorld ?? new THREE.Vector3(0, 0, 1)
     root.traverse(mesh => {
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
@@ -664,8 +663,18 @@
         if (!material?.isMeshStandardMaterial) continue
         const floor = roughnessFloor.get(material.name) || 0
         const furAlpha = material === state.furMaterial ? state.furAlphaMap : null
-        if (!floor && !diffuseFill && !keyIntensity && !furAlpha) continue
-        if (furAlpha) material.customProgramCacheKey = () => 'marker-material-with-fur-alpha'
+        // Opt in per glTF material. RGB is the linear rim colour, W is the
+        // Fresnel size from the original Unity graph.
+        const rim = material.userData.arFresnel
+        const useRim = Array.isArray(rim) && rim.length === 4 && rim.every(Number.isFinite)
+        if (!floor && !diffuseFill && !keyIntensity && !furAlpha && !useRim) continue
+        if (furAlpha || useRim) {
+          material.customProgramCacheKey = () => 'marker-material' +
+            (furAlpha ? '-fur-alpha' : '') + (useRim ? '-fresnel' : '')
+        }
+        if (useRim) {
+          if (material.map) material.map.anisotropy = 4
+        }
 
         material.onBeforeCompile = shader => {
           shader.uniforms.arRoughnessFloor = {value: floor}
@@ -693,6 +702,18 @@
             'float arKeyDiffuse = smoothstep( -0.15, 1.0, dot( normal, arViewKey ) );\n' +
             'irradiance += getAmbientLightIrradiance( vec3( arMarkerKeyIntensity * arKeyDiffuse ) );\n#endif'
           )
+          if (useRim) {
+            shader.uniforms.arFresnel = {value: new THREE.Vector4(...rim)}
+            shader.fragmentShader = shader.fragmentShader.replace(
+              '#include <common>', '#include <common>\nuniform vec4 arFresnel;'
+            ).replace(
+              '#include <aomap_fragment>',
+              '#include <aomap_fragment>\n' +
+              'float arEdge = 1.0 - saturate( dot( geometryNormal, geometry.viewDir ) );\n' +
+              'float arRim = pow( arFresnel.w * pow( arEdge, 1.8 ), 1.0 - arFresnel.w );\n' +
+              'totalEmissiveRadiance += arFresnel.rgb * ( arRim * diffuseColor.a );'
+            )
+          }
           if (furAlpha) {
             shader.uniforms.arFurAlpha = {value: furAlpha}
             shader.fragmentShader = shader.fragmentShader.replace(
