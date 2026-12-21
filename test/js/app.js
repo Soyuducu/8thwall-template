@@ -1,6 +1,6 @@
 // Configure content, animation and lighting in ar-config.json next to index.html.
 ;(function () {
-  const CONFIG_URL = 'ar-config.json?v=18'
+  const CONFIG_URL = 'ar-config.json?v=19'
   const canvas = document.getElementById('canvas')
   const splash = document.getElementById('splash')
   const scanner = document.getElementById('scanner')
@@ -525,7 +525,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v18 · frame ' + frameCount]
+    const lines = ['AR v19 · frame ' + frameCount]
     for (const state of states.values()) {
       if (!state.tracked && !state.content) continue
       const clip = state.action?.getClip()
