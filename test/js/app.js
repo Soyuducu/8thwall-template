@@ -1,6 +1,6 @@
 // Configure content, animation and lighting in ar-config.json next to index.html.
 ;(function () {
-  const CONFIG_URL = 'ar-config.json'
+  const CONFIG_URL = 'ar-config.json?v=18'
   const canvas = document.getElementById('canvas')
   const splash = document.getElementById('splash')
   const scanner = document.getElementById('scanner')
@@ -153,9 +153,9 @@
       const clip = animationClip(animation.clip ?? 0, animationKey + '.clip')
       const sequence = animationSequence(animation.sequence, animationKey + '.sequence')
       const cycleAudio = audioSettings(animation.cycleAudio, animationKey + '.cycleAudio')
-      if (cycleAudio && (!sequence || animation.loop === false || animation.attackOnTap !== undefined ||
+      if (cycleAudio && (!sequence || animation.loop === false ||
           animation.audio || sequence.some(step => step.audio || step.audioStartTime))) {
-        throw new Error(animationKey + '.cycleAudio requires an automatic looping sequence with one soundtrack')
+        throw new Error(animationKey + '.cycleAudio requires a looping sequence with one soundtrack')
       }
       const attackClip = animation.attackOnTap
       const tapAttackIndex = attackClip === undefined ? -1 : sequence?.findIndex(step => step.clip === attackClip)
@@ -291,7 +291,7 @@
   // The Unity event at the start of the first state restarts one continuous recording.
   // Use the audio clock for all poses, including the two intermediate crossfades.
   async function loadCycleAudio(state, track) {
-    state.cycle = {track, buffer: null, source: null, failed: false}
+    state.cycle = {track, buffer: null, source: null, attackSource: null, failed: false}
     const cycle = state.cycle
     try {
       const AudioContext = window.AudioContext || window.webkitAudioContext
@@ -313,25 +313,57 @@
     refreshAudioButton()
   }
 
+  // A tap jumps to a different point in the recording without rewinding the mixer.
+  function recordingTime({sequence, mixer}) {
+    return sequence.steps[sequence.index].cycleOffset + (mixer.time - sequence.stepStart)
+  }
+
+  function cycleSource(cycle, speed) {
+    const source = audioContext.createBufferSource()
+    source.buffer = cycle.buffer
+    source.playbackRate.value = speed
+    source.connect(cycle.gain)
+    return source
+  }
+
   function updateCycle(state, delta) {
     const {cycle, mixer, sequence} = state
     const speed = state.item.animation.speed
     if (cycle.failed) return advanceSequence(state, delta)
-    if (!cycle.buffer || audioContext.state !== 'running') return
+    if (!cycle.buffer || audioContext.state !== 'running') {
+      // A pending audio permission must not lock the tap controls indefinitely.
+      if (activeAttack === state) {
+        stopSound(state)
+        advanceSequence(state, delta)
+      }
+      return
+    }
     if (!cycle.source) {
       if (cycle.buffer.duration < sequence.period) {
         cycle.failed = true
         console.warn('Recording is shorter than the animation cycle:', cycle.track.url)
-        return
+        return advanceSequence(state, delta)
       }
-      const source = audioContext.createBufferSource()
-      source.buffer = cycle.buffer
+      const source = cycleSource(cycle, speed)
       source.loop = true
       source.loopEnd = sequence.period
-      source.playbackRate.value = speed
-      source.connect(cycle.gain)
       const start = audioContext.currentTime
-      source.start(start, mixer.time % sequence.period)
+      if (activeAttack === state) {
+        // The manual clip includes the tail normally overlapped by the idle crossfade.
+        // Schedule both sources on one clock so a slow render frame cannot delay idle.
+        const end = start + (sequence.nextAt - mixer.time) / speed
+        const attack = cycleSource(cycle, speed)
+        attack.onended = () => {
+          attack.disconnect()
+          if (cycle.attackSource === attack) cycle.attackSource = null
+        }
+        attack.start(start, recordingTime(state))
+        attack.stop(end)
+        cycle.attackSource = attack
+        source.start(end, 0)
+      } else {
+        source.start(start, recordingTime(state) % sequence.period)
+      }
       cycle.source = source
       cycle.origin = start - mixer.time / speed
     }
@@ -385,6 +417,11 @@
 
   function stopSound(state) {
     const cycle = state.cycle
+    if (cycle?.attackSource) {
+      cycle.attackSource.stop()
+      cycle.attackSource.disconnect()
+      cycle.attackSource = null
+    }
     if (cycle?.source) {
       cycle.source.stop()
       cycle.source.disconnect()
@@ -488,7 +525,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v17 · frame ' + frameCount]
+    const lines = ['AR v18 · frame ' + frameCount]
     for (const state of states.values()) {
       if (!state.tracked && !state.content) continue
       const clip = state.action?.getClip()
@@ -501,7 +538,7 @@
       if (state.cycle && state.sequence) {
         const {source, failed, buffer} = state.cycle
         const status = failed ? 'error' : source ? audioContext.state : buffer ? 'ready' : 'loading'
-        lines.push('Cycle audio: ' + status + ' · ' + (state.mixer.time % state.sequence.period).toFixed(3) + ' s')
+        lines.push('Cycle audio: ' + status + ' · ' + recordingTime(state).toFixed(3) + ' s')
       }
       if (state.sound) {
         const {element, track, status, error} = state.sound
@@ -780,7 +817,11 @@
         }
         return {...step, action, duration: clip.duration / step.speed}
       })
-      const period = steps.reduce((total, step) => total + step.duration * step.exitTime, 0)
+      let period = 0
+      for (const step of steps) {
+        step.cycleOffset = period
+        period += step.duration * step.exitTime
+      }
       state.sequence = {steps, period, index: -1, outgoing: null, finished: false}
       enterSequenceStep(state, 0, false)
       return
@@ -817,6 +858,7 @@
     sequence.outgoing?.stop()
     sequence.outgoing = null
     sequence.index = index
+    sequence.stepStart = mixer.time
     sequence.nextAt = mixer.time + duration
     sequence.finished = false
     state.action = step.action.reset().setEffectiveTimeScale(step.speed).setEffectiveWeight(1).play()
@@ -929,9 +971,15 @@
 
     activeAttack = target
     for (const state of states.values()) {
-      if (state !== target) stopSound(state)
+      if (state !== target || state.cycle) stopSound(state)
     }
     enterSequenceStep(target, target.item.animation.tapAttackIndex, false)
+    if (target.cycle) {
+      if (audioContext && audioContext.state !== 'running') {
+        audioContext.resume().catch(error => console.warn('Audio unlock failed', error))
+      }
+      updateCycle(target, 0)
+    }
     if (canStartSound(target)) playSound(target)
     refreshAudioButton()
   }
