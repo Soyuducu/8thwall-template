@@ -67,83 +67,253 @@ window.createSeaScene = function (root, state, context) {
     elapsed = 0
   }
 
-  const radius = 2.72, depth = 3.61
-  const uniforms = {time: {value: 0}, impact: {value: new THREE.Vector2(-4, -4)}}
-  const vertexShader = `
-    uniform float time;
+  // WaterCap and WaterCapRerlection are horizontal discs in the Unity postcard.
+  // In local FBX units their heights are -0.335 and -0.323 relative to the rig.
+  const uniforms = {
+    seaTime: {value: 0}, seaImpact: {value: new THREE.Vector2(-5, -5)},
+    seaLocal: {value: new THREE.Matrix4()}, seaEye: {value: new THREE.Vector3()},
+    seaToView: {value: new THREE.Matrix4()},
+  }
+  const loader = new THREE.TextureLoader()
+  const pending = []
+  function map(key, file, repeat = false) {
+    const slot = uniforms[key] = {value: null}
+    pending.push(loader.loadAsync('assets/sea-' + file).then(texture => {
+      if (repeat) texture.wrapS = texture.wrapT = THREE.RepeatWrapping
+      texture.flipY = false
+      slot.value = texture
+    }))
+  }
+  map('seaSky', 'atlantic.jpg')
+  map('seaTile', 'caustics.jpg')
+  map('seaNoise', 'wave.jpg', true)
+  map('seaEdge', 'edge.png')
+  map('seaSpray', 'spray.png')
+  function updateView(renderer, scene, camera) {
+    const local = uniforms.seaLocal.value.copy(root.matrixWorld).invert()
+    uniforms.seaEye.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(local)
+    uniforms.seaToView.value.multiplyMatrices(camera.matrixWorldInverse, root.matrixWorld)
+  }
+  const ocean = `
+    uniform float seaTime;
+    uniform sampler2D seaTile, seaNoise, seaSky;
+    uniform vec3 seaEye;
+    uniform vec2 seaImpact;
+    const float waterLine = -0.33;
+    vec3 atlantic(vec3 r) {
+      vec2 st = vec2(atan(r.z,r.x)*0.15915494+.5, .5-asin(clamp(r.y,-1.,1.))*.31830989);
+      vec3 sky = texture2D(seaSky, st).rgb;
+      return sky*sky;
+    }
+    // Sample the 8 x 8 Unity caustics flipbook without crossing tile borders.
+    float seaFrame(vec2 uv,float id) {
+      vec2 tile = vec2(mod(id,8.), floor(mod(id,64.)*.125));
+      return texture2D(seaTile, (tile + .012 + .976*fract(uv))*.125).r;
+    }
+    float caustics(vec2 uv) {
+      float f = seaTime*50.;
+      uv += vec2(-.026,.021)*seaTime;
+      return mix(seaFrame(uv,floor(f)),seaFrame(uv,floor(f)+1.),fract(f));
+    }
+    float wake(float r, float age) {
+      float x = r - .84 - age*1.09;
+      return step(0., age)*(1.-smoothstep(.36,1.85,age))*exp(-3.2*abs(x))*(.66+.34*cos(21.*x));
+    }
+  `
+  // Port the wet edge light and depth tint to the existing skinned PBR
+  // materials. Keep the original skinning, AO, lights and normal maps.
+  const edited = new Set()
+  root.traverse(mesh => {
+    if (!mesh.isMesh) return
+    mesh.onBeforeRender = updateView
+    const mat = mesh.material
+    if (edited.has(mat)) return
+    edited.add(mat)
+    const kelp = mat.name === 'Kelp', eye = mat.name === 'Eyes'
+    const skin = mat.name === 'SeaTroll_Body'
+    if (mat.map) mat.map.anisotropy = 4
+    const compile = mat.onBeforeCompile
+    mat.customProgramCacheKey = () => 'sea-v22-' + mat.name
+    if (skin) mat.defines.SEA_SKIN = 1
+    if (eye) mat.defines.SEA_EYE = 1
+    if (kelp) mat.defines.SEA_KELP = 1
+    mat.onBeforeCompile = shader => {
+      compile.call(mat, shader)
+      Object.assign(shader.uniforms, uniforms)
+      shader.vertexShader = `
+        varying vec3 seaPoint;
+        uniform mat4 seaLocal, seaToView;
+        uniform float seaTime;
+      ` + shader.vertexShader.replace('#include <project_vertex>', `
+        seaPoint = (seaLocal * modelMatrix * vec4(transformed,1.)).xyz;
+        vec3 refracted = seaPoint;
+        float under = max(0., -.33 - seaPoint.y);
+        refracted.y += .23*under;
+        refracted.xz += min(1.,under)*.021*sin(seaTime*1.7+seaPoint.zx*5.+seaPoint.y*4.);
+        vec4 mvPosition = seaToView * vec4(refracted, 1.);
+        gl_Position = projectionMatrix * mvPosition;
+      `)
+      shader.fragmentShader = ocean + `
+        varying vec3 seaPoint;
+        uniform mat4 seaLocal;
+      ` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+        #include <clipping_planes_fragment>
+        // Only show submerged fragments through the opening on the postcard.
+        float margin = 0.;
+        float sub = max(0.,waterLine-seaPoint.y);
+        if (sub > .001) {
+          float fraction = .77*sub / max(.0001,seaEye.y-waterLine+.77*sub);
+          vec2 hit = mix(seaPoint.xz,seaEye.xz,clamp(fraction,0.,1.));
+          margin = smoothstep(1.47,2.24,length(hit));
+          if (margin >= 1. || seaEye.y < waterLine) discard;
+        }
+      `).replace('#include <lights_physical_fragment>', `
+        // Fresnel values from the body and kelp Shader Graphs.
+        float edge = 1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+        #ifdef SEA_SKIN
+          diffuseColor.rgb = diffuseColor.rgb * vec3(.62,.71,.81) + vec3(.002,.004,.009);
+          roughnessFactor = clamp(roughnessFactor-.10*edge,.24,.8);
+        #endif
+        #include <lights_physical_fragment>
+      `).replace('#include <tonemapping_fragment>', `
+        vec3 lr = normalize(mat3(seaLocal)*inverseTransformDirection(reflect(-normalize(vViewPosition),normal),viewMatrix));
+        vec3 sky = atlantic(lr);
+        #ifdef SEA_KELP
+          float rim = pow(.093*pow(edge,1.8),.907);
+          gl_FragColor.rgb += vec3(.609,.774,.676)*(.64*rim) + sky*(.025+.15*rim);
+        #elif defined(SEA_EYE)
+          gl_FragColor.rgb += sky*(.19+.43*edge*edge) + vec3(.95)*pow(max(0.,dot(lr,normalize(vec3(-.3,.55,.83)))),85.);
+        #else
+          float rim = pow(.012*pow(edge,3.22),.988);
+          gl_FragColor.rgb += vec3(.982,1.081,1.498)*rim + sky*(.037+.23*pow(edge,3.))*(1.-roughnessFactor);
+        #endif
+        // Compress the warm highlights, retaining the original skin creases.
+        vec3 L = gl_FragColor.rgb;
+        vec3 localN = normalize(mat3(seaLocal)*inverseTransformDirection(normal,viewMatrix));
+        float backLight = max(0.,dot(localN,normalize(vec3(.61,.66,-.53))));
+        float fill = smoothstep(-.48,.76,dot(localN,normalize(vec3(-.68,.72,.32))));
+        L *= mix(vec3(.63,.75,.92),vec3(1.21,1.17,1.16),fill);
+        L += vec3(.17,.29,.47)*backLight*backLight*edge;
+        gl_FragColor.rgb = L / (vec3(1.) + .55*L);
+        float line = abs(seaPoint.y-waterLine);
+        if (sub > 0.) {
+          float c = caustics(seaPoint.xz*.38 + seaPoint.y*vec2(.18,.24));
+          vec3 light = exp(-sub*vec3(.91,.38,.24));
+          gl_FragColor.rgb *= light*(.74+2.2*c);
+          gl_FragColor.rgb += (1.-light)*vec3(.005,.15,.205) + c*vec3(.026,.135,.14);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb,vec3(.009,.12,.17),margin);
+        }
+        gl_FragColor.rgb += vec3(.38,.65,.72)*(1.-smoothstep(.002,.066,line));
+        #include <tonemapping_fragment>
+      `)
+    }
+  })
+
+  const surfaceVertex = `
+    uniform float seaTime;
     varying vec3 p;
     void main() {
       p = position;
-      #ifdef SURFACE
-        float edge = 1.0 - smoothstep(2.25, 2.72, length(p.xz));
-        p.y += edge * (.029*sin(5.*p.x + 3.*p.z + time*1.7)
-                    + .020*cos(6.*p.z - time*2.1 + sin(p.x*3.)));
-      #endif
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.);
+      p.y += .013*(sin(5.*p.z + seaTime*1.6 + sin(3.*p.x)) + .53*sin(8.*p.x-seaTime*2.1));
+      gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.);
     }`
-  const fragmentShader = `
+  const surfaceFragment = ocean + `
     varying vec3 p;
-    uniform float time;
-    uniform vec2 impact;
-    float ring(float age,float r) {
-      float d = r - .84 - age*1.08;
-      return step(0.,age) * (1. - smoothstep(.12,1.65,age)) *
-          exp(-6.*abs(d)) * (.55+.45*cos(32.*d));
-    }
+    uniform sampler2D seaEdge;
     void main() {
-      float t = time * .57;
-      vec2 q = p.xz * 4.1 + p.y * vec2(1.5, 2.5);
-      q += .63*sin(q.yx*1.17+t) + .29*sin(2.1*q+t*1.25);
-      float wave = sin(q.x+t) + cos(q.y-t) + .52*sin(q.y*2.7+q.x-t*1.7);
-      float caustic = pow(max(0., 1.-.5*abs(wave)), 6.);
-      float r = length(p.xz);
+      vec2 q = p.xz;
+      float r = length(q);
+      float t = seaTime;
+      vec3 a = texture2D(seaNoise,q*vec2(.25,.36)+vec2(.057,-.028)*t).rgb;
+      vec3 b = texture2D(seaNoise,q.yx*vec2(.43,.33)+vec2(.015,.041)*t).grb;
+      vec3 c = texture2D(seaNoise,q*vec2(.86,1.35)+vec2(-.052,.064)*t).rgb;
+      float w = wake(r,seaImpact.x)+wake(r,seaImpact.y);
+      float turbulence = (a.b + b.b - 1.)*.21;
+      float d = length(q+vec2(0.,.24))+.55*turbulence;
+      float shadow = 1.-smoothstep(.28,1.65,d);
+      float foam = (1.-smoothstep(.01,.33,abs(d-.79)))*.47 + w;
+      float cap = smoothstep(.39,.69,a.b*.24+b.b*.26+c.b*.5+.2*foam)*foam;
       vec3 col;
       float opacity;
-      #ifdef SURFACE
-        float foam = ring(impact.x,r) + ring(impact.y,r);
-        float glint = smoothstep(1.73,2.38,wave);
-        float rim = smoothstep(2.61,2.72,r);
-        col = mix(vec3(.008,.105,.18), vec3(.053,.46,.55), .5+.18*wave);
-        col += vec3(.53,.84,.92)*(.19*caustic+glint+.74*foam+.45*rim);
-        opacity = .38 + .34*glint + .53*foam + .3*rim;
-      #elif defined(WALL)
-        float light = smoothstep(-3.61,0.,p.y);
-        col = mix(vec3(.002,.035,.077),vec3(.018,.27,.36),light);
-        col += (.021+.055*light)*caustic;
-        opacity = .63 - .35*light;
+      #ifdef CAUSTIC
+        float light = caustics(q*.42 + .15*a.xy + .09*b.xy);
+        vec3 base = mix(vec3(.002,.045,.084),vec3(.016,.24,.33),.42+turbulence*2.5);
+        col = base*(1.-.7*shadow) + vec3(.095,.55,.68)*light;
+        float feather = texture2D(seaEdge, .5 + q/6.43 + turbulence*.14).r;
+        feather = smoothstep(.06,.88,feather);
+        opacity = feather*clamp(.8+light*.65+shadow*.12,.0,1.);
       #else
-        col = vec3(.025,.072,.084)*(.72+.13*wave+.8*caustic);
-        opacity = 1.;
+        vec2 slope = (a.xy-.5)*.39+(b.xy-.5)*.32+(c.xy-.5)*.16;
+        slope += w*.29*q/max(r,.01)*sin(20.*r-t*21.);
+        vec3 n = normalize(vec3(slope.x,1.,slope.y));
+        vec3 view = normalize(seaEye-p);
+        vec3 reflected = reflect(-view,n);
+        float fresnel = pow(1.-clamp(dot(n,view),0.,1.),3.);
+        vec3 sky = atlantic(reflected);
+        float glint = pow(max(0.,dot(reflected,normalize(vec3(-.35,.78,-.54)))),92.);
+        float edgeFoam = smoothstep(.79,.94,c.b+.17*a.b);
+        col = mix(vec3(.012,.11,.15),sky,.8) + vec3(.89,.98,1.)*glint*1.4;
+        col = mix(col,vec3(.77,.94,1.),clamp(cap*1.6+edgeFoam*.53,0.,1.));
+        float feather = texture2D(seaEdge,.5 + q/4.94 + turbulence*.05).r;
+        opacity = feather*clamp(.26+.52*fresnel+.7*glint+cap+.35*edgeFoam,0.,1.);
       #endif
-      gl_FragColor=vec4(col,clamp(opacity,0.,1.));
+      gl_FragColor = vec4(col,opacity);
       #include <encodings_fragment>
     }`
-  function waterMesh(geometry, type, order) {
-    const transparent = type !== 'BED'
+  function surface(name, radius, height, order) {
+    const geo = new THREE.RingGeometry(.001, radius, 80, 26)
+    geo.rotateX(-Math.PI/2)
+    geo.translate(0, height, 0)
     const mat = new THREE.ShaderMaterial({
-      uniforms, vertexShader, fragmentShader, defines: {[type]: 1},
-      transparent, depthWrite: !transparent, side: THREE.DoubleSide,
+      uniforms, vertexShader: surfaceVertex, fragmentShader: surfaceFragment,
+      defines: {[name]: 1}, transparent: true, depthWrite: false, side: THREE.DoubleSide,
     })
-    const mesh = new THREE.Mesh(geometry, mat)
-    mesh.name = 'Sea_' + type
+    const mesh = new THREE.Mesh(geo,mat)
+    mesh.name = 'Sea_' + name
+    mesh.onBeforeRender = updateView
     mesh.renderOrder = order
     root.add(mesh)
-    return mesh
   }
-  const surface = new THREE.RingGeometry(.001, radius, 80, 26)
-  surface.rotateX(-Math.PI/2)
-  waterMesh(surface, 'SURFACE', 2)
-  const side = new THREE.CylinderGeometry(radius, radius, depth, 80, 1, true)
-  side.translate(0, -depth/2, 0)
-  waterMesh(side, 'WALL', 1)
-  const sand = new THREE.CircleGeometry(radius, 80)
-  sand.rotateX(-Math.PI/2)
-  sand.translate(0, -depth, 0)
-  waterMesh(sand, 'BED', 0)
-  // The two closely spaced events per Unity splash form two spray layers.
+  surface('CAUSTIC',3.216,-.335,1)
+  surface('REFLECTION',2.473,-.323,2)
+
+
+  // Use the same regions of NamuFX's particle atlas as the two prefab
+  // emitters. Each burst lives on the animation clock, even after a pause.
   const bursts = [.08175181,.08461026,.7883212,.7908061].map(f => f*duration)
-  const drops = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshBasicMaterial({color: 0xc6f6ff, transparent: true, opacity: .8, depthWrite: false}), 144)
+  const sprayGeometry = new THREE.PlaneGeometry(1,1)
+  const atlas = new THREE.InstancedBufferAttribute(new Float32Array(240*4),4)
+  const fades = new THREE.InstancedBufferAttribute(new Float32Array(240),1)
+  sprayGeometry.setAttribute('sprayUV',atlas)
+  sprayGeometry.setAttribute('fade',fades)
+  const sprayMaterial = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `
+      attribute vec4 sprayUV;
+      attribute float fade;
+      varying vec2 coord;
+      varying float strength;
+      void main() {
+        coord = sprayUV.xy + sprayUV.zw*mix(vec2(.018),vec2(.982),vec2(uv.x,1.-uv.y));
+        strength = fade;
+        vec4 centre = instanceMatrix[3];
+        vec4 mv = modelViewMatrix*centre;
+        float unitSize = length(modelViewMatrix[0].xyz);
+        vec2 axis = instanceMatrix[0].xy;
+        mv.xy += unitSize*(axis*position.x+instanceMatrix[1].xy*position.y);
+        gl_Position = projectionMatrix*mv;
+      }`,
+    fragmentShader: `
+      uniform sampler2D seaSpray;
+      varying vec2 coord;
+      varying float strength;
+      void main() {
+        float alpha = texture2D(seaSpray,coord).r*strength;
+        gl_FragColor = vec4(.71,.94,1.,alpha);
+        #include <encodings_fragment>
+      }`,
+  })
+  const drops = new THREE.InstancedMesh(sprayGeometry,sprayMaterial,240)
   drops.frustumCulled = false
   drops.renderOrder = 3
   drops.name = 'Sea_Spray'
@@ -152,28 +322,40 @@ window.createSeaScene = function (root, state, context) {
   const drop = new THREE.Object3D()
   function draw() {
     const t = elapsed - baseStart
-    uniforms.time.value = elapsed
-    uniforms.impact.value.set(t-bursts[0], t-bursts[2])
+    uniforms.seaTime.value = elapsed
+    uniforms.seaImpact.value.set(t-bursts[0], t-bursts[2])
     let count = 0
     for (let j = 0; j < bursts.length; j++) {
       const age = t-bursts[j]
-      if (age < 0 || age > 1.26) continue
-      for (let i = 0; i < 72; i++) {
+      if (age < 0 || age > 1.32) continue
+      const down = j >= 2
+      for (let i = 0; i < 108; i++) {
         const a = i*2.4 + j*1.2
-        const v = 2.15 + 1.23*(1+Math.cos(a*3.6)) + (j%2)*.7
-        const h = age*(v-4.9*age)
-        if (h < 0) continue
-        const r = .81 + .21*Math.cos(a*7) + age*(1.03+.36*Math.sin(a*4))
-        const w = .013 + .021*(1+Math.cos(a*11))
-        drop.position.set(r*Math.sin(a), h, r*Math.cos(a))
-        drop.scale.set(w, w*(1+Math.abs(v-9.8*age)*.48), w)
+        const life = age - .055*(1+Math.sin(a*12.))
+        if (life <= 0) continue
+        const sheet = i < 18, mist = i >= 18 && i < 38
+        const v = (down ? 1.12 : .91)*(2.9+1.1*(1+Math.cos(a*3.6))+(j%2)*.56)
+        const progress = life/(sheet ? .56 : mist ? .72 : 2*v/9.8)
+        if (progress >= 1) continue
+        const h = sheet ? .27*Math.sin(progress*Math.PI) : mist ? life*.73 : life*(v-4.9*life)
+        const r = .64+.19*Math.cos(a*7)+life*(1.2+.39*Math.sin(a*4))
+        const w = sheet ? .5+.53*progress : mist ? .24+.8*progress : .027+.037*(1+Math.cos(a*11))
+        const stretch = sheet ? 1.34 : mist ? 1 : 1+Math.abs(v-9.8*life)*.41
+        drop.position.set(r*Math.sin(a), -.32+h, r*Math.cos(a)-.17)
+        drop.scale.set(w,w*stretch,1)
+        drop.rotation.z = sheet ? a-1.57 : mist ? a : -.33*Math.sin(a)*Math.sign(v-9.8*life)
         drop.updateMatrix()
-        drops.setMatrixAt(count++, drop.matrix)
+        drops.setMatrixAt(count,drop.matrix)
+        if (sheet) atlas.setXYZW(count,(i%2)*.25,.5,.25,.125)
+        else if (mist) atlas.setXYZW(count,.625,.75,.125,.125)
+        else atlas.setXYZW(count,.875,.875,.125,.125)
+        fades.setX(count,(sheet ? .72 : mist ? .25 : .97)*Math.min(1,life*12)*(1-progress*progress))
+        count++
       }
     }
     drops.count = count
     drops.visible = count > 0
-    if (count) drops.instanceMatrix.needsUpdate = true
+    if (count) drops.instanceMatrix.needsUpdate = atlas.needsUpdate = fades.needsUpdate = true
   }
-  return {clock, pause, restart, draw, ready, buffers}
+  return {clock, pause, restart, draw, ready: Promise.all([ready,...pending]), buffers}
 }

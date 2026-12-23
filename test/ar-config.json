@@ -161,14 +161,14 @@
       "enabled": true,
       "label": "Sea Troll",
       "targetJson": "image-targets/marker5.json",
-      "modelUrl": "assets/SeaTroll.glb?v=21",
-      "size": 1.17,
-      "diffuseFill": 1.1,
+      "modelUrl": "assets/SeaTroll.glb?v=22",
+      "size": 1.82,
+      "diffuseFill": 0.44,
       "markerKey": {
-        "intensity": 1.04,
+        "intensity": 0.78,
         "direction": {"x": -0.3, "y": -0.75, "z": 1}
       },
-      "roughnessFloor": {"SeaTroll_Body": 0.32},
+      "roughnessFloor": {"SeaTroll_Body": 0.06},
       "rotationDegrees": {"x": 90, "y": 0, "z": 0},
       "offset": {"x": 0, "y": 0, "z": 0.0075},
       "sea": {

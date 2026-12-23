@@ -1,6 +1,6 @@
 // Configure content, animation and lighting in ar-config.json next to index.html.
 ;(function () {
-  const CONFIG_URL = 'ar-config.json?v=21'
+  const CONFIG_URL = 'ar-config.json?v=22'
   const canvas = document.getElementById('canvas')
   const splash = document.getElementById('splash')
   const scanner = document.getElementById('scanner')
@@ -260,7 +260,7 @@
     const reference = data.resources?.luminanceImage
       ? new URL(data.resources.luminanceImage, url)
       : new URL(data.imagePath, document.baseURI)
-    reference.searchParams.set('v', '21')
+    reference.searchParams.set('v', '22')
     data.imagePath = reference.href
     states.set(name, {name, item, data, anchor: null, content: null, mixer: null, action: null,
       tracked: false, foundAt: 0, lostAt: 0, pose: null, promise: null, error: null})
@@ -563,7 +563,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v21 · frame ' + frameCount]
+    const lines = ['AR v22 · frame ' + frameCount]
     const gl = renderer?.getContext()
     const viewport = gl?.getParameter(gl.VIEWPORT)
     lines.push('Window ' + innerWidth + 'x' + innerHeight + ' · canvas ' + canvas.width + 'x' + canvas.height)
@@ -825,10 +825,10 @@
     orientation.add(gltf.scene)
     const bounds = modelBounds(orientation)
     if (state.item.sea) {
-      // Use the whole dive, including the fully surfaced pose, to fit once.
+      // Place the Unity waterline on the marker. Submerged geometry extends below it.
       // The water disc stays centered instead of following the moving head.
-      bounds.min.set(-2.72, -2.72, -3.61)
-      bounds.max.set(2.72, 2.72, 3.58)
+      bounds.min.set(-3.216, -3.216, -0.33)
+      bounds.max.set(3.216, 3.216, 3.58)
     }
     if (bounds.isEmpty()) throw new Error('The model has no visible geometry')
     const size = bounds.getSize(new THREE.Vector3())
