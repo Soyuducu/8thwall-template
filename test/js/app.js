@@ -1,6 +1,6 @@
 // Configure content, animation and lighting in ar-config.json next to index.html.
 ;(function () {
-  const CONFIG_URL = 'ar-config.json?v=20'
+  const CONFIG_URL = 'ar-config.json?v=21'
   const canvas = document.getElementById('canvas')
   const splash = document.getElementById('splash')
   const scanner = document.getElementById('scanner')
@@ -192,6 +192,7 @@
         roughnessFloor,
         diffuseFill: finite(item.diffuseFill, 0, label + '.diffuseFill', 0),
         markerKey,
+        sea: item.sea && object(item.sea, label + ".sea"),
         fur: furDetails(item.fur, label + '.fur'),
         animation: {
           enabled: boolean(animation.enabled, true, label + '.animation.enabled'), clip,
@@ -259,7 +260,7 @@
     const reference = data.resources?.luminanceImage
       ? new URL(data.resources.luminanceImage, url)
       : new URL(data.imagePath, document.baseURI)
-    reference.searchParams.set('v', '20')
+    reference.searchParams.set('v', '21')
     data.imagePath = reference.href
     states.set(name, {name, item, data, anchor: null, content: null, mixer: null, action: null,
       tracked: false, foundAt: 0, lostAt: 0, pose: null, promise: null, error: null})
@@ -295,7 +296,7 @@
   function canRetryAudio(state) {
     return (!activeAttack || state === activeAttack) &&
       state.anchor?.visible && state.action &&
-      (state.sound?.status === 'blocked' || (state.cycle?.buffer && audioContext.state !== 'running'))
+      (state.sound?.status === 'blocked' || (state.sea && audioContext && audioContext.state !== 'running') || (state.cycle?.buffer && audioContext.state !== 'running'))
   }
 
   function refreshAudioButton() {
@@ -443,6 +444,7 @@
   }
 
   function stopSound(state) {
+    state.sea?.pause()
     const cycle = state.cycle
     if (cycle?.attackSource) {
       cycle.attackSource.stop()
@@ -464,8 +466,10 @@
   }
 
   function restartAnimation(state) {
+    state.sea?.restart(false)
     if (state.sequence) {
       enterSequenceStep(state, 0, false)
+      if (state.sea) state.seaEpoch = state.mixer.time
       return
     }
     stopSound(state)
@@ -533,6 +537,13 @@
   }
 
   function updateAnimation(state, delta) {
+    if (state.sea) {
+      const elapsed = state.sea.clock(delta)
+      const playhead = state.mixer.time - state.seaEpoch
+      if (!state.sequence.finished) advanceSequence(state, Math.max(0, elapsed - playhead))
+      state.sea.draw()
+      return
+    }
     if (state.cycle) return updateCycle(state, delta)
     if (state.sequence) {
       if (canStartSound(state)) playSound(state)
@@ -552,7 +563,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v20 · frame ' + frameCount]
+    const lines = ['AR v21 · frame ' + frameCount]
     const gl = renderer?.getContext()
     const viewport = gl?.getParameter(gl.VIEWPORT)
     lines.push('Window ' + innerWidth + 'x' + innerHeight + ' · canvas ' + canvas.width + 'x' + canvas.height)
@@ -813,6 +824,12 @@
     orientation.rotation.set(...['x', 'y', 'z'].map(axis => THREE.MathUtils.degToRad(r[axis])))
     orientation.add(gltf.scene)
     const bounds = modelBounds(orientation)
+    if (state.item.sea) {
+      // Use the whole dive, including the fully surfaced pose, to fit once.
+      // The water disc stays centered instead of following the moving head.
+      bounds.min.set(-2.72, -2.72, -3.61)
+      bounds.max.set(2.72, 2.72, 3.58)
+    }
     if (bounds.isEmpty()) throw new Error('The model has no visible geometry')
     const size = bounds.getSize(new THREE.Vector3())
     const longest = Math.max(size.x, size.y, size.z)
@@ -825,6 +842,11 @@
     const result = new THREE.Group()
     result.add(fitted)
     prepareAnimation(gltf, state)
+    if (state.item.sea) {
+      state.sea = window.createSeaScene(gltf.scene, state, audioContext)
+      state.seaEpoch = state.mixer.time
+      state.sea.draw()
+    }
     return result
   }
 
@@ -936,7 +958,8 @@
         } else {
           sequence.finished = true
           if (state.sound) state.sound.finished = true
-          stopSound(state)
+          // Sea Troll holds the last submerged pose with its ambient loop.
+          if (!state.sea) stopSound(state)
         }
       }
       if (sequence.outgoing && mixer.time >= sequence.blendEnd) {
@@ -987,7 +1010,7 @@
     for (const state of states.values()) {
       const {tapAttackIndex, speed} = state.item.animation
       if (!state.anchor?.visible || !state.sequence || tapAttackIndex < 0 || !speed ||
-          state.sequence.index === tapAttackIndex) continue
+          (state.sea ? !state.sequence.finished : state.sequence.index === tapAttackIndex)) continue
       state.anchor.updateMatrixWorld(true)
       const hits = []
       state.content.traverseVisible(mesh => {
@@ -1004,6 +1027,15 @@
     }
     if (!target) return
 
+    if (target.sea) {
+      if (audioContext && audioContext.state !== 'running') audioContext.resume().catch(console.warn)
+      target.sea.restart(true)
+      target.seaEpoch = target.mixer.time
+      enterSequenceStep(target, target.item.animation.tapAttackIndex, false)
+      updateAnimation(target, 0)
+      refreshAudioButton()
+      return
+    }
     activeAttack = target
     for (const state of states.values()) {
       if (state !== target || state.cycle) stopSound(state)
@@ -1061,8 +1093,10 @@
         return null
       })
       : null
-    state.promise = Promise.all([model, furAlpha]).then(([gltf, alphaMap]) => {
-      state.content = prepareModel(gltf, state, alphaMap)
+    state.promise = Promise.all([model, furAlpha]).then(async ([gltf, alphaMap]) => {
+      const content = prepareModel(gltf, state, alphaMap)
+      if (state.sea) await state.sea.ready
+      state.content = content
       if (state.anchor) state.anchor.add(state.content)
       applyPose(state)
     }).catch(error => {
@@ -1083,6 +1117,8 @@
       scale: detail.scale,
       scaledWidth: detail.scaledWidth, scaledHeight: detail.scaledHeight}
     if (!state.tracked) {
+      // Short tracking gaps resume at the same instant, a fresh visit starts in Idle.
+      if (state.sea && performance.now() - state.lostAt > 1500) restartAnimation(state)
       state.tracked = true
       state.foundAt = performance.now()
       if (state.item.animation.restartOnFound && state.action && activeAttack !== state) {
@@ -1276,7 +1312,7 @@
   resumeButton?.addEventListener('click', () => {
     for (const state of states.values()) {
       if (!canRetryAudio(state)) continue
-      if (state.cycle) {
+      if (state.cycle || state.sea) {
         audioContext.resume().catch(error => console.warn('Could not resume audio', error))
         continue
       }
