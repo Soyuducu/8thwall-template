@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "displayMode": "multiple",
+  "displayMode": "single",
   "preloadModels": false,
   "lighting": {
     "ambient": {"color": "#ffffff", "intensity": 0},

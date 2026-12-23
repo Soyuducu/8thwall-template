@@ -1,6 +1,6 @@
 // Configure content, animation and lighting in ar-config.json next to index.html.
 ;(function () {
-  const CONFIG_URL = 'ar-config.json?v=19'
+  const CONFIG_URL = 'ar-config.json?v=20'
   const canvas = document.getElementById('canvas')
   const splash = document.getElementById('splash')
   const scanner = document.getElementById('scanner')
@@ -12,7 +12,9 @@
   const debugPanel = document.getElementById('playback-debug')
   const states = new Map()
   let audioContext = null
-  let config, scene, camera, selected = null, foundSequence = 0, fatal = false
+  let config, scene, camera, renderer, selected = null, fatal = false
+  const ACQUIRE_MS = 120
+  const SWITCH_GUARD_MS = 250
   let activeAttack = null
   let tapStart = null
   const tapMeshes = new WeakMap()
@@ -254,15 +256,40 @@
     if (states.has(name)) throw new Error('Duplicate image target name "' + name + '". Use a unique name for each target')
     if (typeof data.imagePath !== 'string' || !data.imagePath) throw new Error(item.targetJson + ': missing imagePath')
     if (!data.properties || typeof data.properties !== 'object') throw new Error(item.targetJson + ': missing properties')
-    data.imagePath = data.resources?.luminanceImage
-      ? new URL(data.resources.luminanceImage, url).href
-      : new URL(data.imagePath, document.baseURI).href
+    const reference = data.resources?.luminanceImage
+      ? new URL(data.resources.luminanceImage, url)
+      : new URL(data.imagePath, document.baseURI)
+    reference.searchParams.set('v', '20')
+    data.imagePath = reference.href
     states.set(name, {name, item, data, anchor: null, content: null, mixer: null, action: null,
-      tracked: false, lastFound: 0, pose: null, promise: null, error: null})
+      tracked: false, foundAt: 0, lostAt: 0, pose: null, promise: null, error: null})
   }
 
   function eligible(state) {
     return state.tracked && (config.displayMode === 'multiple' || selected === state)
+  }
+
+  // XR8 can report several posters in the same camera frame. Keep the first
+  // stable one until it leaves view. A lost anchor is hidden immediately.
+  function selectTarget(now) {
+    if (config.displayMode !== 'single' || selected?.tracked) return
+    if (selected && now - selected.lostAt < SWITCH_GUARD_MS) return
+    let next = null
+    for (const state of states.values()) {
+      if (!state.tracked || now - state.foundAt < ACQUIRE_MS) continue
+      if (!next || state.foundAt < next.foundAt) next = state
+    }
+    selected = next
+    if (!next) return
+    // The attack lock belongs to the old model, including any scheduled audio.
+    if (activeAttack && activeAttack !== next) {
+      const previous = activeAttack
+      activeAttack = null
+      stopSound(previous)
+      enterSequenceStep(previous, 0, false)
+    }
+    requestModel(next)
+    refresh()
   }
 
   function canRetryAudio(state) {
@@ -283,7 +310,7 @@
       startButton.addEventListener('click', () => {
         if (audioContext) audioContext.resume().catch(error => console.warn('Audio unlock failed', error))
         startButton.hidden = true
-        resolve()
+        resolve(window.arFullscreenReady)
       }, {once: true})
     })
   }
@@ -525,7 +552,13 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v19 · frame ' + frameCount]
+    const lines = ['AR v20 · frame ' + frameCount]
+    const gl = renderer?.getContext()
+    const viewport = gl?.getParameter(gl.VIEWPORT)
+    lines.push('Window ' + innerWidth + 'x' + innerHeight + ' · canvas ' + canvas.width + 'x' + canvas.height)
+    if (viewport) lines.push('GL viewport ' + Array.from(viewport).join(', '))
+    lines.push('Selected ' + (selected?.name ?? '—') + ' · tracked ' +
+      [...states.values()].filter(s => s.tracked).map(s => s.name).join(', '))
     for (const state of states.values()) {
       if (!state.tracked && !state.content) continue
       const clip = state.action?.getClip()
@@ -559,6 +592,7 @@
     const delta = previousFrameTime == null ? 0 : (timestamp - previousFrameTime) / 1000
     previousFrameTime = timestamp
     frameCount++
+    selectTarget(timestamp)
     const attacking = activeAttack
     for (const state of states.values()) {
       if (attacking && state !== attacking) continue
@@ -584,8 +618,9 @@
   function refresh() {
     if (!scene || !cameraReady || fatal) return
     splash.hidden = true
-    scanner.hidden = [...states.values()].some(state => state.tracked)
+    document.documentElement.classList.add('ar-running')
     const active = [...states.values()].filter(eligible)
+    scanner.hidden = active.length > 0
     for (const state of states.values()) {
       if (!state.anchor) continue
       state.anchor.visible = eligible(state) && !!state.content
@@ -1049,25 +1084,22 @@
       scaledWidth: detail.scaledWidth, scaledHeight: detail.scaledHeight}
     if (!state.tracked) {
       state.tracked = true
-      state.lastFound = ++foundSequence
-      selected = state
+      state.foundAt = performance.now()
       if (state.item.animation.restartOnFound && state.action && activeAttack !== state) {
         restartAnimation(state)
       }
     }
     applyPose(state)
-    requestModel(state)
+    if (eligible(state)) requestModel(state)
     refresh()
   }
 
   function lost(detail) {
     const state = states.get(detail?.name)
-    if (!state) return
+    if (!state?.tracked) return
     state.tracked = false
-    if (selected === state) {
-      selected = [...states.values()].filter(s => s.tracked)
-        .sort((a, b) => b.lastFound - a.lastFound)[0] ?? null
-    }
+    state.lostAt = performance.now()
+    if (selected === state) tapStart = null
     refresh()
   }
 
@@ -1089,10 +1121,29 @@
     }
   }
 
+  let sizeObserver
   function resize() {
     const {clientWidth, clientHeight} = canvas
+    if (!clientWidth || !clientHeight) return
+    if (canvas.width === clientWidth && canvas.height === clientHeight) return
+    // XR8 observes the backing buffer and updates its camera intrinsics.
+    // Its projection matrix must stay calibrated to the live camera.
+    if (renderer) {
+      renderer.setSize(clientWidth, clientHeight, false)
+      return
+    }
     if (canvas.width !== clientWidth) canvas.width = clientWidth
     if (canvas.height !== clientHeight) canvas.height = clientHeight
+  }
+
+  function syncViewport() {
+    if (!renderer) return
+    const gl = renderer.getContext()
+    renderer.setScissorTest(false)
+    renderer.setViewport(0, 0, canvas.width, canvas.height)
+    // XR8 shares the context and can change GL state outside the Three.js cache.
+    gl.disable(gl.SCISSOR_TEST)
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
   }
 
   async function start() {
@@ -1133,11 +1184,17 @@
           name: 'museum-canvas-size',
           onAttach() {
             resize()
+            if (window.ResizeObserver) {
+              sizeObserver = new ResizeObserver(resize)
+              sizeObserver.observe(canvas)
+            }
             window.addEventListener('resize', resize)
             window.visualViewport?.addEventListener('resize', resize)
           },
           onDeviceOrientationChange() { window.requestAnimationFrame(resize) },
           onDetach() {
+            sizeObserver?.disconnect()
+            sizeObserver = null
             window.removeEventListener('resize', resize)
             window.visualViewport?.removeEventListener('resize', resize)
           },
@@ -1151,6 +1208,9 @@
             const xrScene = XR8.Threejs.xrScene()
             scene = xrScene.scene
             camera = xrScene.camera
+            renderer = xrScene.renderer
+            resize()
+            syncViewport()
             // Three.js r128 needs an explicit conversion for display.
             xrScene.renderer.outputEncoding = THREE.sRGBEncoding
             lights()
@@ -1165,8 +1225,16 @@
             refresh()
             if (animationFrame === null) animationFrame = window.requestAnimationFrame(animate)
           },
+          onCanvasSizeChange: syncViewport,
+          onVideoSizeChange: syncViewport,
           onDetach() {
             cameraReady = false
+            renderer = null
+            selected = null
+            for (const state of states.values()) {
+              state.tracked = false
+              if (state.anchor) state.anchor.visible = false
+            }
             scanner.hidden = true
             stopPlayback()
           },

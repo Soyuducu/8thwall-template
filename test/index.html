@@ -15,7 +15,12 @@
     * { box-sizing: border-box; }
     html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: var(--brand-background); }
     [hidden] { display: none !important; }
-    #canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; touch-action: manipulation; }
+    html.ar-running, html.ar-running body { background: #000; }
+    /* XR8's Three.js module sets inline pixel sizes. Keep CSS in charge of layout. */
+    #canvas {
+      position: fixed; inset: 0; display: block; touch-action: manipulation;
+      width: 100% !important; height: 100% !important; height: 100dvh !important;
+    }
     #splash {
       position: fixed; inset: 0; z-index: 2; display: grid; place-items: center;
       background: var(--brand-background);
@@ -148,17 +153,25 @@
         }
       }
 
-      // Browsers require a user gesture. A tap on the preloader works before the AR engine is ready.
+      // Keep the gesture synchronous and let the AR startup await the viewport transition.
+      function beginFullscreen() {
+        if (window.arFullscreenReady) return
+        window.arFullscreenReady = Promise.race([
+          enterFullscreen().then(() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())))),
+          new Promise(resolve => setTimeout(resolve, 1200)),
+        ]).finally(() => { window.arFullscreenReady = null })
+      }
       document.addEventListener('click', event => {
-        if (!splash.hidden && !startButton.contains(event.target)) enterFullscreen()
+        if (!splash.hidden && !startButton.contains(event.target)) beginFullscreen()
       }, {once: true, capture: true})
-      startButton.addEventListener('click', enterFullscreen, {once: true})
+      startButton.addEventListener('click', beginFullscreen, {once: true})
     })()
   </script>
   <script id="xr-engine" src="external/xr/xr.js" async data-preload-chunks="slam"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
-  <script src="js/app.js?v=19"></script>
+  <script src="js/app.js?v=20"></script>
 </body>
 </html>
