@@ -134,10 +134,14 @@ window.createSeaScene = function (root, state, context) {
     if (edited.has(mat)) return
     edited.add(mat)
     const kelp = mat.name === 'Kelp', eye = mat.name === 'Eyes'
+    const inner = mat.name === 'KelpInner'
+    // Draw the opaque lining before the cutout strands so soft edges blend over kelp.
+    if (inner) mesh.renderOrder = -1
     const skin = mat.name === 'SeaTroll_Body'
     if (mat.map) mat.map.anisotropy = 4
     const compile = mat.onBeforeCompile
-    mat.customProgramCacheKey = () => 'sea-v23-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
+    mat.customProgramCacheKey = () => 'sea-v24-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
+    if (inner) mat.defines.SEA_LINING = 1
     if (skin) mat.defines.SEA_SKIN = 1
     if (mat.name === 'Enamel') mat.defines.SEA_TEETH = 1
     if (mat.name === 'Tongue') mat.defines.SEA_TONGUE = 1
@@ -198,6 +202,9 @@ window.createSeaScene = function (root, state, context) {
           float cov = smoothstep(.29-width,.29+width,diffuseColor.a);
           if (cov < .08) discard;
           diffuseColor.a = cov;
+        #elif defined(SEA_LINING)
+          diffuseColor.rgb *= mix(vec3(.31,.32,.19),vec3(1.),diffuseColor.a);
+          diffuseColor.a = 1.;
         #else
           #include <alphatest_fragment>
         #endif
@@ -223,6 +230,8 @@ window.createSeaScene = function (root, state, context) {
           float rim = pow(.093*pow(edge,1.8),.907);
           gl_FragColor.rgb *= vec3(.93,1.,.97);
           gl_FragColor.rgb += vec3(.58,.79,.68)*(.53*rim) + sky*(.016+.15*rim);
+        #elif defined(SEA_LINING)
+          gl_FragColor.rgb *= vec3(.77,.82,.72);
         #elif defined(SEA_EYE)
           // The cornea reflects a broad sky and a small, sharper key light.
           float glint = pow(max(0.,dot(lr,normalize(vec3(-.31,.58,.82)))),56.);
@@ -241,7 +250,7 @@ window.createSeaScene = function (root, state, context) {
         float backLight = max(0.,dot(localN,normalize(vec3(.61,.66,-.53))));
         float fill = smoothstep(-.48,.76,dot(localN,normalize(vec3(-.68,.72,.32))));
         L *= mix(vec3(.63,.75,.92),vec3(1.21,1.17,1.16),fill);
-        #if !defined(SEA_TONGUE) && !defined(SEA_TEETH)
+        #if !defined(SEA_TONGUE) && !defined(SEA_TEETH) && !defined(SEA_LINING)
           L += vec3(.145,.26,.39)*backLight*backLight*edge;
         #endif
         gl_FragColor.rgb = L / (vec3(1.) + .55*L);

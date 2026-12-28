@@ -1,6 +1,6 @@
 // Configure content, animation and lighting in ar-config.json next to index.html.
 ;(function () {
-  const CONFIG_URL = 'ar-config.json?v=23'
+  const CONFIG_URL = 'ar-config.json?v=24'
   const canvas = document.getElementById('canvas')
   const splash = document.getElementById('splash')
   const scanner = document.getElementById('scanner')
@@ -260,7 +260,7 @@
     const reference = data.resources?.luminanceImage
       ? new URL(data.resources.luminanceImage, url)
       : new URL(data.imagePath, document.baseURI)
-    reference.searchParams.set('v', '23')
+    reference.searchParams.set('v', '24')
     data.imagePath = reference.href
     states.set(name, {name, item, data, anchor: null, content: null, mixer: null, action: null,
       tracked: false, foundAt: 0, lostAt: 0, pose: null, promise: null, error: null})
@@ -563,7 +563,7 @@
     if (!debug || !debugPanel || timestamp - lastDebugUpdate < 250) return
     lastDebugUpdate = timestamp
     debugPanel.hidden = false
-    const lines = ['AR v23 · frame ' + frameCount]
+    const lines = ['AR v24 · frame ' + frameCount]
     const gl = renderer?.getContext()
     const viewport = gl?.getParameter(gl.VIEWPORT)
     lines.push('Window ' + innerWidth + 'x' + innerHeight + ' · canvas ' + canvas.width + 'x' + canvas.height)
