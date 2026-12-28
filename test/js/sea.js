@@ -63,6 +63,7 @@ window.createSeaScene = function (root, state, context) {
   }
   function restart(replay) {
     pause()
+    for (const drip of runoff) drip.cycle = -1
     baseStart = replay ? 0 : rise
     elapsed = 0
   }
@@ -71,6 +72,7 @@ window.createSeaScene = function (root, state, context) {
   // In local FBX units their heights are -0.335 and -0.323 relative to the rig.
   const uniforms = {
     seaTime: {value: 0}, seaImpact: {value: new THREE.Vector2(-5, -5)},
+    seaTrail: {value: new THREE.Vector4()}, seaContact: {value: new THREE.Vector3()},
     seaLocal: {value: new THREE.Matrix4()}, seaEye: {value: new THREE.Vector3()},
     seaToView: {value: new THREE.Matrix4()},
   }
@@ -99,6 +101,8 @@ window.createSeaScene = function (root, state, context) {
     uniform sampler2D seaTile, seaNoise, seaSky;
     uniform vec3 seaEye;
     uniform vec2 seaImpact;
+    uniform vec4 seaTrail;
+    uniform vec3 seaContact;
     const float waterLine = -0.33;
     vec3 atlantic(vec3 r) {
       vec2 st = vec2(atan(r.z,r.x)*0.15915494+.5, .5-asin(clamp(r.y,-1.,1.))*.31830989);
@@ -133,8 +137,21 @@ window.createSeaScene = function (root, state, context) {
     const skin = mat.name === 'SeaTroll_Body'
     if (mat.map) mat.map.anisotropy = 4
     const compile = mat.onBeforeCompile
-    mat.customProgramCacheKey = () => 'sea-v22-' + mat.name
+    mat.customProgramCacheKey = () => 'sea-v23-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
     if (skin) mat.defines.SEA_SKIN = 1
+    if (mat.name === 'Enamel') mat.defines.SEA_TEETH = 1
+    if (mat.name === 'Tongue') mat.defines.SEA_TONGUE = 1
+    if (kelp) {
+      // Keep the opaque depth pass so the water surface stays behind the beard.
+      // Only the thin silhouette band blends. No second layer of draw calls.
+      mat.blending = THREE.CustomBlending
+      mat.blendSrc = THREE.SrcAlphaFactor
+      mat.blendDst = THREE.OneMinusSrcAlphaFactor
+      mat.blendSrcAlpha = THREE.OneFactor
+      mat.blendDstAlpha = THREE.OneMinusSrcAlphaFactor
+      if (mesh.isSkinnedMesh) mat.defines.SEA_STRANDS = 1
+      mat.extensions = {...mat.extensions, derivatives: true}
+    }
     if (eye) mat.defines.SEA_EYE = 1
     if (kelp) mat.defines.SEA_KELP = 1
     mat.onBeforeCompile = shader => {
@@ -143,9 +160,17 @@ window.createSeaScene = function (root, state, context) {
       shader.vertexShader = `
         varying vec3 seaPoint;
         uniform mat4 seaLocal, seaToView;
+        uniform vec2 seaImpact;
         uniform float seaTime;
       ` + shader.vertexShader.replace('#include <project_vertex>', `
         seaPoint = (seaLocal * modelMatrix * vec4(transformed,1.)).xyz;
+        #ifdef SEA_STRANDS
+          float loose = smoothstep(.16,.95,uv.y);
+          float surge = max(0.,seaImpact.x);
+          float flow = .012+.074*step(0.,seaImpact.x)*exp(-surge*.86);
+          vec2 bend = sin(vec2(2.7,3.6)*seaTime + position.zx*3.2 - uv.y*2.1);
+          seaPoint.xz += bend*loose*flow;
+        #endif
         vec3 refracted = seaPoint;
         float under = max(0., -.33 - seaPoint.y);
         refracted.y += .23*under;
@@ -167,12 +192,28 @@ window.createSeaScene = function (root, state, context) {
           margin = smoothstep(1.47,2.24,length(hit));
           if (margin >= 1. || seaEye.y < waterLine) discard;
         }
+      `).replace('#include <alphatest_fragment>', `
+        #ifdef SEA_KELP
+          float width = clamp(fwidth(diffuseColor.a)*.63,.065,.27);
+          float cov = smoothstep(.29-width,.29+width,diffuseColor.a);
+          if (cov < .08) discard;
+          diffuseColor.a = cov;
+        #else
+          #include <alphatest_fragment>
+        #endif
       `).replace('#include <lights_physical_fragment>', `
         // Fresnel values from the body and kelp Shader Graphs.
         float edge = 1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
         #ifdef SEA_SKIN
           diffuseColor.rgb = diffuseColor.rgb * vec3(.62,.71,.81) + vec3(.002,.004,.009);
-          roughnessFactor = clamp(roughnessFactor-.10*edge,.24,.8);
+          float film = clamp(1.-max(seaImpact.x,0.)*.09,.22,1.);
+          roughnessFactor = clamp(roughnessFactor-.075*edge-.066*film,.27,.76);
+        #elif defined(SEA_TEETH)
+          roughnessFactor = clamp(roughnessFactor,.31,.61);
+        #elif defined(SEA_TONGUE)
+          roughnessFactor = clamp(roughnessFactor,.39,.62);
+        #elif defined(SEA_KELP)
+          roughnessFactor = clamp(roughnessFactor,.39,.79);
         #endif
         #include <lights_physical_fragment>
       `).replace('#include <tonemapping_fragment>', `
@@ -180,9 +221,16 @@ window.createSeaScene = function (root, state, context) {
         vec3 sky = atlantic(lr);
         #ifdef SEA_KELP
           float rim = pow(.093*pow(edge,1.8),.907);
-          gl_FragColor.rgb += vec3(.609,.774,.676)*(.64*rim) + sky*(.025+.15*rim);
+          gl_FragColor.rgb *= vec3(.93,1.,.97);
+          gl_FragColor.rgb += vec3(.58,.79,.68)*(.53*rim) + sky*(.016+.15*rim);
         #elif defined(SEA_EYE)
-          gl_FragColor.rgb += sky*(.19+.43*edge*edge) + vec3(.95)*pow(max(0.,dot(lr,normalize(vec3(-.3,.55,.83)))),85.);
+          // The cornea reflects a broad sky and a small, sharper key light.
+          float glint = pow(max(0.,dot(lr,normalize(vec3(-.31,.58,.82)))),56.);
+          gl_FragColor.rgb = 1.14*gl_FragColor.rgb + sky*(.065+.32*edge*edge) + vec3(2.4)*glint;
+        #elif defined(SEA_TEETH)
+          gl_FragColor.rgb = gl_FragColor.rgb*vec3(.97,1.,1.08) + sky*(.029+.045*edge);
+        #elif defined(SEA_TONGUE)
+          gl_FragColor.rgb = gl_FragColor.rgb*.67 + sky*.017;
         #else
           float rim = pow(.012*pow(edge,3.22),.988);
           gl_FragColor.rgb += vec3(.982,1.081,1.498)*rim + sky*(.037+.23*pow(edge,3.))*(1.-roughnessFactor);
@@ -193,7 +241,9 @@ window.createSeaScene = function (root, state, context) {
         float backLight = max(0.,dot(localN,normalize(vec3(.61,.66,-.53))));
         float fill = smoothstep(-.48,.76,dot(localN,normalize(vec3(-.68,.72,.32))));
         L *= mix(vec3(.63,.75,.92),vec3(1.21,1.17,1.16),fill);
-        L += vec3(.17,.29,.47)*backLight*backLight*edge;
+        #if !defined(SEA_TONGUE) && !defined(SEA_TEETH)
+          L += vec3(.145,.26,.39)*backLight*backLight*edge;
+        #endif
         gl_FragColor.rgb = L / (vec3(1.) + .55*L);
         float line = abs(seaPoint.y-waterLine);
         if (sub > 0.) {
@@ -229,9 +279,19 @@ window.createSeaScene = function (root, state, context) {
       vec3 c = texture2D(seaNoise,q*vec2(.86,1.35)+vec2(-.052,.064)*t).rgb;
       float w = wake(r,seaImpact.x)+wake(r,seaImpact.y);
       float turbulence = (a.b + b.b - 1.)*.21;
-      float d = length(q+vec2(0.,.24))+.55*turbulence;
+      // A trail after each strong wave and contact foam following the rig.
+      float age = seaImpact.y >= 0. ? seaImpact.y : seaImpact.x;
+      float trail = step(.0,age)*exp(-.87*max(age,0.));
+      float outer = length(q+vec2(0.,.17));
+      float swell = sin(outer*16.-age*13.+turbulence*3.);
+      float echoWave = trail*exp(-1.9*abs(outer-.16-.69*age))*(.5+.5*swell);
+      w += .68*echoWave;
+      float d = length(q-seaContact.xz)+.55*turbulence;
       float shadow = 1.-smoothstep(.28,1.65,d);
-      float foam = (1.-smoothstep(.01,.33,abs(d-.79)))*.47 + w;
+      float l = length(q - seaTrail.xy), h = length(q - seaTrail.zw);
+      float drip = (1.-smoothstep(.0,.21,min(l,h)))*trail;
+      float foam = (1.-smoothstep(.01,.31,abs(d-seaContact.y)))*(.45+.46*trail)+w+drip;
+      foam += .58*trail*exp(-1.35*abs(d-.9))*(.54+.46*b.b);
       float cap = smoothstep(.39,.69,a.b*.24+b.b*.26+c.b*.5+.2*foam)*foam;
       vec3 col;
       float opacity;
@@ -250,12 +310,16 @@ window.createSeaScene = function (root, state, context) {
         vec3 reflected = reflect(-view,n);
         float fresnel = pow(1.-clamp(dot(n,view),0.,1.),3.);
         vec3 sky = atlantic(reflected);
+        // Break up the reflected silhouette under the moving torso.
+        vec2 footprint = (q-seaContact.xz) + slope*.84;
+        float occlusion = 1.-smoothstep(.12,.92,length(footprint*vec2(1.2,.85)));
+        sky *= 1.-.68*occlusion;
         float glint = pow(max(0.,dot(reflected,normalize(vec3(-.35,.78,-.54)))),92.);
         float edgeFoam = smoothstep(.79,.94,c.b+.17*a.b);
-        col = mix(vec3(.012,.11,.15),sky,.8) + vec3(.89,.98,1.)*glint*1.4;
+        col = mix(vec3(.012,.11,.15),sky,.84) + vec3(.89,.98,1.)*glint*1.4;
         col = mix(col,vec3(.77,.94,1.),clamp(cap*1.6+edgeFoam*.53,0.,1.));
         float feather = texture2D(seaEdge,.5 + q/4.94 + turbulence*.05).r;
-        opacity = feather*clamp(.26+.52*fresnel+.7*glint+cap+.35*edgeFoam,0.,1.);
+        opacity = feather*clamp(.29+.52*fresnel+.7*glint+cap+.35*edgeFoam,0.,1.);
       #endif
       gl_FragColor = vec4(col,opacity);
       #include <encodings_fragment>
@@ -320,6 +384,30 @@ window.createSeaScene = function (root, state, context) {
   drops.raycast = () => {}
   root.add(drops)
   const drop = new THREE.Object3D()
+  // Track the actual animated bones. Once a droplet leaves the rig, its
+  // origin is fixed in marker space so it cannot follow a swinging arm.
+  const joints = ['Root_M','MiddleFinger3_L','MiddleFinger3_R','Chest_M'].map(name => {
+    const bone = root.getObjectByName('Sea_Troll_Rig_01' + name)
+    return {bone, local: new THREE.Vector3()}
+  })
+  const runoff = Array.from({length:20}, (_, i) => ({
+    cycle: -1, start: new THREE.Vector3(), period: .46+.048*(i%6),
+  }))
+  const inverse = new THREE.Matrix4()
+  function contact() {
+    root.updateWorldMatrix(true, false)
+    inverse.copy(root.matrixWorld).invert()
+    for (const {bone, local} of joints) {
+      bone.updateWorldMatrix(true, false)
+      local.setFromMatrixPosition(bone.matrixWorld).applyMatrix4(inverse)
+    }
+    const [{local: hip}, {local: left}, {local: right}, {local: chest}] = joints
+    uniforms.seaTrail.value.set(left.x,left.z,right.x,right.z)
+    const up = THREE.MathUtils.smoothstep(hip.y,-1.3,.95)
+    uniforms.seaContact.value.set(hip.x*.73,.68+.14*up,hip.z*.6+.17)
+    return chest
+  }
+
   function draw() {
     const t = elapsed - baseStart
     uniforms.seaTime.value = elapsed
@@ -350,6 +438,45 @@ window.createSeaScene = function (root, state, context) {
         else if (mist) atlas.setXYZW(count,.625,.75,.125,.125)
         else atlas.setXYZW(count,.875,.875,.125,.125)
         fades.setX(count,(sheet ? .72 : mist ? .25 : .97)*Math.min(1,life*12)*(1-progress*progress))
+        count++
+      }
+    }
+    const chest = contact()
+    // Reuse the existing spray draw call. The largest burst uses 216 of
+    // 240 slots, leaving capacity for twenty narrow streaks and beads.
+    const since = t - bursts[0]
+    if (since > .17 && since < 7.) {
+      for (let i=0; i<runoff.length; i++) {
+        const drip = runoff[i]
+        const start = since - .17 - .034*i
+        if (start < 0) continue
+        const cycle = Math.floor(start / drip.period)
+        const age = start - cycle * drip.period
+        if (cycle !== drip.cycle) {
+          drip.cycle = cycle
+          if (i < 12) {
+            drip.start.copy(joints[1+i%2].local)
+            drip.start.x += .067*Math.cos(i*2.4)
+            drip.start.z += .049*Math.sin(i*1.9)
+            drip.start.y -= .054
+          } else {
+            drip.start.copy(chest)
+            drip.start.x += .56*Math.sin(i*2.4)
+            drip.start.y -= .79+.45*Math.sin(i*1.65)
+            drip.start.z += .48+.18*Math.cos(i)
+          }
+        }
+        const y = drip.start.y - age*(.68+7.4*age)
+        if (y < -.305 || age > .6) continue
+        const fade = Math.min(1,age*20,(y+.305)*9,(drip.period-age)*15)
+        const wet = 1-THREE.MathUtils.smoothstep(since,1.,7.)
+        drop.position.set(drip.start.x,y,drip.start.z)
+        drop.scale.set(.009+.013*wet,.04+.17*wet+age*.072,1)
+        drop.rotation.z = 0
+        drop.updateMatrix()
+        drops.setMatrixAt(count,drop.matrix)
+        atlas.setXYZW(count,.875,.875,.125,.125)
+        fades.setX(count,.71*fade*wet)
         count++
       }
     }

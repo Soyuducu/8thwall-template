@@ -161,7 +161,7 @@
       "enabled": true,
       "label": "Sea Troll",
       "targetJson": "image-targets/marker5.json",
-      "modelUrl": "assets/SeaTroll.glb?v=22",
+      "modelUrl": "assets/SeaTroll.glb?v=23",
       "size": 1.82,
       "diffuseFill": 0.44,
       "markerKey": {
