@@ -140,7 +140,7 @@ window.createSeaScene = function (root, state, context) {
     const skin = mat.name === 'SeaTroll_Body'
     if (mat.map) mat.map.anisotropy = 4
     const compile = mat.onBeforeCompile
-    mat.customProgramCacheKey = () => 'sea-v24-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
+    mat.customProgramCacheKey = () => 'sea-v25-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
     if (inner) mat.defines.SEA_LINING = 1
     if (skin) mat.defines.SEA_SKIN = 1
     if (mat.name === 'Enamel') mat.defines.SEA_TEETH = 1
@@ -311,6 +311,10 @@ window.createSeaScene = function (root, state, context) {
         float feather = texture2D(seaEdge, .5 + q/6.43 + turbulence*.14).r;
         feather = smoothstep(.06,.88,feather);
         opacity = feather*clamp(.8+light*.65+shadow*.12,.0,1.);
+        // Keep the printed title out of the deep water, fading into the original edge.
+        float basin = 1. - smoothstep(2.11,3.06,length(q*vec2(1.06,.94))+.8*turbulence);
+        basin *= 1. - smoothstep(2.53,3.16,r+.5*turbulence);
+        opacity = mix(opacity,1.,basin);
       #else
         vec2 slope = (a.xy-.5)*.39+(b.xy-.5)*.32+(c.xy-.5)*.16;
         slope += w*.29*q/max(r,.01)*sin(20.*r-t*21.);
