@@ -127,10 +127,16 @@ window.createSeaScene = function (root, state, context) {
   // Port the wet edge light and depth tint to the existing skinned PBR
   // materials. Keep the original skinning, AO, lights and normal maps.
   const edited = new Set()
+  const splitStrands = []
   root.traverse(mesh => {
     if (!mesh.isMesh) return
     mesh.onBeforeRender = updateView
     const mat = mesh.material
+    if (mesh.isSkinnedMesh && mat.name === 'Kelp') {
+      // Finish the opaque model before blending any submerged strand edges.
+      mesh.renderOrder = 1
+      splitStrands.push(mesh)
+    }
     if (edited.has(mat)) return
     edited.add(mat)
     const kelp = mat.name === 'Kelp', eye = mat.name === 'Eyes'
@@ -140,14 +146,13 @@ window.createSeaScene = function (root, state, context) {
     const skin = mat.name === 'SeaTroll_Body'
     if (mat.map) mat.map.anisotropy = 4
     const compile = mat.onBeforeCompile
-    mat.customProgramCacheKey = () => 'sea-v25-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
+    mat.customProgramCacheKey = () => 'sea-v26-' + mat.name + (mesh.isSkinnedMesh ? '-rig' : '')
     if (inner) mat.defines.SEA_LINING = 1
     if (skin) mat.defines.SEA_SKIN = 1
     if (mat.name === 'Enamel') mat.defines.SEA_TEETH = 1
     if (mat.name === 'Tongue') mat.defines.SEA_TONGUE = 1
     if (kelp) {
-      // Keep the opaque depth pass so the water surface stays behind the beard.
-      // Only the thin silhouette band blends. No second layer of draw calls.
+      // Keep the seabed and submerged strands in the opaque queue with depth writes.
       mat.blending = THREE.CustomBlending
       mat.blendSrc = THREE.SrcAlphaFactor
       mat.blendDst = THREE.OneMinusSrcAlphaFactor
@@ -187,6 +192,16 @@ window.createSeaScene = function (root, state, context) {
         uniform mat4 seaLocal;
       ` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
         #include <clipping_planes_fragment>
+        #ifdef SEA_STRANDS
+          // The waves rise up to .026 above their plane. Keep the narrow
+          // intersection band in the depth-tested pass below the reflections.
+          bool aboveSurface = seaPoint.y > waterLine + .034;
+          #ifdef SEA_ABOVE
+            if (!aboveSurface) discard;
+          #else
+            if (aboveSurface) discard;
+          #endif
+        #endif
         // Only show submerged fragments through the opening on the postcard.
         float margin = 0.;
         float sub = max(0.,waterLine-seaPoint.y);
@@ -200,7 +215,15 @@ window.createSeaScene = function (root, state, context) {
         #ifdef SEA_KELP
           float width = clamp(fwidth(diffuseColor.a)*.63,.065,.27);
           float cov = smoothstep(.29-width,.29+width,diffuseColor.a);
-          if (cov < .08) discard;
+          #ifdef SEA_ABOVE
+            // Strengthen the centre of each textured ribbon. Leave the
+            // transparent gaps and fine outer tips open.
+            float core = smoothstep(.14,.43,diffuseColor.a);
+            cov = mix(cov,1.,core*.83);
+            if (cov < .16) discard;
+          #else
+            if (cov < .08) discard;
+          #endif
           diffuseColor.a = cov;
         #elif defined(SEA_LINING)
           diffuseColor.rgb *= mix(vec3(.31,.32,.19),vec3(1.),diffuseColor.a);
@@ -229,7 +252,11 @@ window.createSeaScene = function (root, state, context) {
         #ifdef SEA_KELP
           float rim = pow(.093*pow(edge,1.8),.907);
           gl_FragColor.rgb *= vec3(.93,1.,.97);
-          gl_FragColor.rgb += vec3(.58,.79,.68)*(.53*rim) + sky*(.016+.15*rim);
+          #ifdef SEA_ABOVE
+            gl_FragColor.rgb += vec3(.76,.79,.56)*(.13*rim) + sky*(.002+.026*rim);
+          #else
+            gl_FragColor.rgb += vec3(.58,.79,.68)*(.53*rim) + sky*(.016+.15*rim);
+          #endif
         #elif defined(SEA_LINING)
           gl_FragColor.rgb *= vec3(.77,.82,.72);
         #elif defined(SEA_EYE)
@@ -240,6 +267,11 @@ window.createSeaScene = function (root, state, context) {
           gl_FragColor.rgb = gl_FragColor.rgb*vec3(.97,1.,1.08) + sky*(.029+.045*edge);
         #elif defined(SEA_TONGUE)
           gl_FragColor.rgb = gl_FragColor.rgb*.67 + sky*.017;
+        #elif defined(SEA_SKIN)
+          // Let normal-map specular highlights carry the wet skin above water.
+          float skyWeight = mix(1.,.23,smoothstep(.0,.16,seaPoint.y-waterLine));
+          float rim = pow(.012*pow(edge,3.22),.988);
+          gl_FragColor.rgb += skyWeight * (vec3(.982,1.081,1.498)*rim + sky*(.037+.23*pow(edge,3.))*(1.-roughnessFactor));
         #else
           float rim = pow(.012*pow(edge,3.22),.988);
           gl_FragColor.rgb += vec3(.982,1.081,1.498)*rim + sky*(.037+.23*pow(edge,3.))*(1.-roughnessFactor);
@@ -250,7 +282,11 @@ window.createSeaScene = function (root, state, context) {
         float backLight = max(0.,dot(localN,normalize(vec3(.61,.66,-.53))));
         float fill = smoothstep(-.48,.76,dot(localN,normalize(vec3(-.68,.72,.32))));
         L *= mix(vec3(.63,.75,.92),vec3(1.21,1.17,1.16),fill);
-        #if !defined(SEA_TONGUE) && !defined(SEA_TEETH) && !defined(SEA_LINING)
+        #if defined(SEA_ABOVE)
+          L += vec3(.028,.035,.023)*backLight*backLight*edge;
+        #elif defined(SEA_SKIN)
+          L += mix(vec3(.145,.26,.39),vec3(.052,.06,.064),smoothstep(.0,.16,seaPoint.y-waterLine))*backLight*backLight*edge;
+        #elif !defined(SEA_TONGUE) && !defined(SEA_TEETH) && !defined(SEA_LINING)
           L += vec3(.145,.26,.39)*backLight*backLight*edge;
         #endif
         gl_FragColor.rgb = L / (vec3(1.) + .55*L);
@@ -267,6 +303,27 @@ window.createSeaScene = function (root, state, context) {
       `)
     }
   })
+
+  // A second draw of the same animated buffers, with complementary clipping.
+  // The body and lining already occlude the water via the depth buffer. Only
+  // the soft edges need the water colour behind them before they blend.
+  for (const source of splitStrands) {
+    const above = source.material.clone()
+    above.defines = {...source.material.defines, SEA_ABOVE: 1}
+    above.onBeforeCompile = source.material.onBeforeCompile
+    above.customProgramCacheKey = () => 'sea-v26-kelp-above'
+    above.transparent = true
+    above.depthTest = above.depthWrite = true
+    const layer = new THREE.SkinnedMesh(source.geometry, above)
+    layer.name = 'Sea_KelpAbove'
+    layer.userData.skipTap = true
+    layer.frustumCulled = source.frustumCulled
+    layer.bindMode = source.bindMode
+    layer.bind(source.skeleton, source.bindMatrix)
+    layer.renderOrder = 3
+    layer.onBeforeRender = updateView
+    source.add(layer)
+  }
 
   const surfaceVertex = `
     uniform float seaTime;
@@ -311,10 +368,6 @@ window.createSeaScene = function (root, state, context) {
         float feather = texture2D(seaEdge, .5 + q/6.43 + turbulence*.14).r;
         feather = smoothstep(.06,.88,feather);
         opacity = feather*clamp(.8+light*.65+shadow*.12,.0,1.);
-        // Keep the printed title out of the deep water, fading into the original edge.
-        float basin = 1. - smoothstep(2.11,3.06,length(q*vec2(1.06,.94))+.8*turbulence);
-        basin *= 1. - smoothstep(2.53,3.16,r+.5*turbulence);
-        opacity = mix(opacity,1.,basin);
       #else
         vec2 slope = (a.xy-.5)*.39+(b.xy-.5)*.32+(c.xy-.5)*.16;
         slope += w*.29*q/max(r,.01)*sin(20.*r-t*21.);
@@ -392,7 +445,7 @@ window.createSeaScene = function (root, state, context) {
   })
   const drops = new THREE.InstancedMesh(sprayGeometry,sprayMaterial,240)
   drops.frustumCulled = false
-  drops.renderOrder = 3
+  drops.renderOrder = 4
   drops.name = 'Sea_Spray'
   drops.raycast = () => {}
   root.add(drops)
