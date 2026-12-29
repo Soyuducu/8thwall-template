@@ -63,7 +63,7 @@ window.createSeaScene = function (root, state, context) {
   }
   function restart(replay) {
     pause()
-    for (const drip of runoff) drip.cycle = -1
+    resetRunoff()
     baseStart = replay ? 0 : rise
     elapsed = 0
   }
@@ -452,13 +452,10 @@ window.createSeaScene = function (root, state, context) {
   const drop = new THREE.Object3D()
   // Track the actual animated bones. Once a droplet leaves the rig, its
   // origin is fixed in marker space so it cannot follow a swinging arm.
-  const joints = ['Root_M','MiddleFinger3_L','MiddleFinger3_R','Chest_M'].map(name => {
+  const joints = ['Root_M','MiddleFinger3_L','MiddleFinger3_R'].map(name => {
     const bone = root.getObjectByName('Sea_Troll_Rig_01' + name)
     return {bone, local: new THREE.Vector3()}
   })
-  const runoff = Array.from({length:20}, (_, i) => ({
-    cycle: -1, start: new THREE.Vector3(), period: .46+.048*(i%6),
-  }))
   const inverse = new THREE.Matrix4()
   function contact() {
     root.updateWorldMatrix(true, false)
@@ -467,11 +464,229 @@ window.createSeaScene = function (root, state, context) {
       bone.updateWorldMatrix(true, false)
       local.setFromMatrixPosition(bone.matrixWorld).applyMatrix4(inverse)
     }
-    const [{local: hip}, {local: left}, {local: right}, {local: chest}] = joints
+    const [{local: hip}, {local: left}, {local: right}] = joints
     uniforms.seaTrail.value.set(left.x,left.z,right.x,right.z)
     const up = THREE.MathUtils.smoothstep(hip.y,-1.3,.95)
     uniforms.seaContact.value.set(hip.x*.73,.68+.14*up,hip.z*.6+.17)
-    return chest
+  }
+
+  // One instanced draw for free-falling beads, narrow tails and their impacts.
+  // Matrix columns hold the tail vector, diameter, fade, ring age and centre.
+  const capacity = 192
+  const runoffMaterial = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthTest: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `
+      uniform float seaTime;
+      varying vec2 coord;
+      varying vec3 params;
+      void main() {
+        vec3 centre = instanceMatrix[3].xyz;
+        vec3 tail = instanceMatrix[0].xyz;
+        float size = instanceMatrix[1].x;
+        float ring = instanceMatrix[1].z;
+        vec4 mv = modelViewMatrix * vec4(centre,1.);
+        float stretch = 0.;
+        coord = position.xy * 2.;
+        if (ring >= 0.) {
+          vec3 p = centre + vec3(position.x,0.,position.y)*size;
+          // Match the two waves of the reflection plane.
+          p.y += .013*(sin(5.*p.z + seaTime*1.6 + sin(3.*p.x)) + .53*sin(8.*p.x-seaTime*2.1));
+          mv = modelViewMatrix * vec4(p,1.);
+        } else {
+          // Orient the streak along the projected trajectory. A drop coming
+          // toward the lens becomes a bead instead of a vertical screen line.
+          vec3 delta = mat3(modelViewMatrix)*tail;
+          vec2 d = delta.xy - mv.xy*(delta.z/min(mv.z,-.0001));
+          float len = length(d);
+          vec2 axis = len > .000001 ? d/len : vec2(0.,1.);
+          vec2 side = vec2(axis.y,-axis.x);
+          float width = length(modelViewMatrix[0].xyz)*size;
+          stretch = min(len/max(width,.000001),12.);
+          mv.xyz += delta*(.5+position.y);
+          mv.xy += width*(side*position.x + axis*position.y);
+        }
+        params = vec3(instanceMatrix[1].y,ring,stretch);
+        gl_Position = projectionMatrix*mv;
+      }`,
+    fragmentShader: `
+      varying vec2 coord;
+      varying vec3 params;
+      void main() {
+        float alpha = params.x;
+        vec3 col;
+        if (params.y >= 0.) {
+          float r = length(coord);
+          float arc = 1. - smoothstep(.025,.14,abs(r-.83));
+          float wake = 1. - smoothstep(.04,.13,abs(r-.53));
+          float light = .72 + .28*sin(10.*coord.x + 6.*coord.y + params.y*3.);
+          alpha *= (arc + .42*wake)*light;
+          col = vec3(.43,.85,1.);
+        } else {
+          float s = params.z;
+          vec2 p = vec2(coord.x,coord.y*(1.+s)+s);
+          float along = clamp(p.y/max(.001,2.*s),0.,1.);
+          float taper = min(s,1.)*along;
+          float r = length(vec2(p.x/(1.-.79*taper),p.y-clamp(p.y,0.,2.*s)));
+          float rim = smoothstep(.33,.84,r);
+          float glint = max(0.,1.-length((p-vec2(-.24,-.33))*vec2(1.5,1.9)));
+          float stripe = max(0.,1.-abs(p.x+.17)*4.);
+          col = mix(vec3(.08,.34,.49),vec3(.66,.92,1.),rim);
+          col += vec3(.84,.96,1.)*(glint*glint + .67*stripe);
+          alpha *= (1.-smoothstep(.62,1.,r))*(1.-.8*taper);
+        }
+        gl_FragColor = vec4(col,alpha);
+        #include <encodings_fragment>
+      }`,
+  })
+  const rain = new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),runoffMaterial,capacity)
+  rain.name = 'Sea_Runoff'
+  rain.frustumCulled = false
+  rain.userData.skipTap = true
+  rain.raycast = () => {}
+  rain.renderOrder = 5
+  rain.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  rain.count = 0
+  rain.visible = false
+  root.add(rain)
+
+  // Rest-space landmarks on the v24 GLB. Sample only these vertices, after
+  // skinning. The two sides of the troll do not share a particle origin.
+  const emitters = []
+  function sourcesOn(mesh, points) {
+    const pos = mesh.geometry.attributes.position
+    const test = new THREE.Vector3()
+    for (const [x,y,z] of points) for (const sign of [-1,1]) {
+      const target = new THREE.Vector3(x*sign,y,z)
+      let closest = Infinity, vertex = 0
+      for (let j=0; j<pos.count; j++) {
+        const d = test.fromBufferAttribute(pos,j).distanceToSquared(target)
+        if (d < closest) { closest = d; vertex = j }
+      }
+      emitters.push({mesh,vertex,sign,point:new THREE.Vector3(),prev:new THREE.Vector3(),
+        speed:new THREE.Vector3(),next:0,cycle:0})
+    }
+  }
+  sourcesOn(root.getObjectByName('Body'), [
+    [.15,3.94,.75],[.47,4.17,.62], // chin and jaw
+    [1.63,2.26,.12],[1.65,2.39,-.105],[1.58,2.3,.24],[1.39,3.07,-.2], // hands and arms
+  ])
+  sourcesOn(splitStrands[0], [
+    [.35,4.81,.19],[.64,4.38,-.19],[.83,4.10,.16],[.96,3.67,-.24], // crown and shoulders
+    [.77,2.6,-.38],[.54,2.35,.57],[.2,2.2,.76],[.83,1.6,.28], // outer kelp
+  ])
+  const particles = Array.from({length:capacity},()=>({
+    born:-10, end:-10, p:new THREE.Vector3(), v:new THREE.Vector3(),
+  }))
+  let cursor=0, previous=-1
+  const randomAt = seed => {
+    const n = Math.sin(seed*74.37+13.257)*43758.5453
+    return n-Math.floor(n)
+  }
+  function resetRunoff() {
+    previous=-1
+    cursor=0
+    rain.visible=false
+    rain.count=0
+    for (const p of particles) p.end=-10
+    emitters.forEach((source,i)=>{
+      source.next=.18+.61*randomAt(i+31)
+      source.cycle=0
+      source.bead=0
+      source.speed.setScalar(0)
+    })
+  }
+  resetRunoff()
+
+  const gravity = 14.8, surfaceY = -.315
+  const velocity = new THREE.Vector3()
+  function emit(source,i,now,wet,dt) {
+    const born=source.next
+    // Sample the moving mesh at each release, including subsequent beads
+    // in a pour. A fast arm swing can move the hand between two drops.
+    const j=source.bead
+    if (j===0) {
+      const seed=i*487+source.cycle++*11
+      source.seed=seed
+      source.nextPour=born+(.55+.46*randomAt(seed+1))*(1.+1.45*(1.-wet))
+      source.amount=1+Math.floor(wet*(1.3+randomAt(seed+5)*2.3))
+    }
+    const seed=source.seed
+    if (source.point.y<surfaceY+.07 || (j===0 && randomAt(seed+2)>wet*1.25)) {
+      source.next=source.nextPour
+      source.bead=0
+      return
+    }
+    source.bead=(j+1)%source.amount
+    source.next=source.bead ? born+.061 : source.nextPour
+    const hip=joints[0].local
+    const angle=Math.atan2(source.point.x-hip.x,source.point.z-hip.z)+.45*(randomAt(seed+3)-.5)
+    const side=Math.sin(angle),front=Math.cos(angle)
+    const drift=(.42+randomAt(seed+4)*.91)*(.4+.6*wet)
+    // Retain part of the release velocity in marker space.
+    const p=particles[cursor]
+    cursor=(cursor+1)%capacity
+    p.born=born
+    p.p.copy(source.point).addScaledVector(source.speed,-Math.min(dt,Math.max(0,now-born)))
+    p.p.x+=side*.039
+    p.p.z+=front*.039
+    p.v.set(side*drift, -.53-.38*randomAt(seed+6+j), front*drift)
+    p.v.addScaledVector(source.speed,.26)
+    p.v.x+=.21*(randomAt(seed+14+j)-.5)
+    p.v.z+=.21*(randomAt(seed+21+j)-.5)
+    p.v.y=Math.min(-.22,p.v.y)
+    p.width=(.040+.023*randomAt(seed+7))*(1.-.16*j)*(.7+.3*wet)
+    p.tail=j===0 ? .077*wet+.019 : .013+.025*randomAt(seed+j)
+    p.strength=(.45+.49*wet)*(1.-.11*j)
+    p.flight=(p.v.y+Math.sqrt(p.v.y*p.v.y+2*gravity*Math.max(.001,p.p.y-surfaceY)))/gravity
+    p.ring=j===0 && Math.hypot(p.p.x+p.v.x*p.flight,p.p.z+p.v.z*p.flight)<2.24
+    p.end=p.born+p.flight+(p.ring ? .44 : 0)
+  }
+  function drain(now) {
+    if (now<0 || now>10.) { rain.visible=false;rain.count=0;return }
+    const dt=now-previous
+    const wet=1.-THREE.MathUtils.smoothstep(now,.94,9.)
+    if (wet>0.) {
+      root.updateMatrixWorld(true)
+      for (let i=0;i<emitters.length;i++) {
+        const source=emitters[i]
+        const {mesh,point,prev,speed}=source
+        prev.copy(point)
+        mesh.boneTransform(source.vertex,point)
+        point.applyMatrix4(mesh.matrixWorld).applyMatrix4(inverse)
+        if (previous>=0 && dt>.00001 && dt<.2) {
+          velocity.subVectors(point,prev).multiplyScalar(1/dt).clampLength(0,3.2)
+          speed.lerp(velocity,1-Math.exp(-dt*17))
+        } else speed.setScalar(0)
+        if (source.next<now-.2) {
+          source.bead=0
+          source.next=now+.5*randomAt(i+source.cycle)
+        }
+        while (now>=source.next) emit(source,i,now,wet,dt)
+      }
+    }
+    previous=now
+    const buf=rain.instanceMatrix.array
+    let count=0
+    for (const p of particles) {
+      if (now<p.born || now>=p.end) continue
+      const t=Math.min(now-p.born,p.flight)
+      const k=count++*16
+      const ring=(now-p.born-p.flight)/.44
+      const lag=ring>=0 ? 0 : Math.min(t,p.tail/(1+3.4*t))
+      buf[k]=-p.v.x*lag
+      buf[k+1]=lag*(gravity*(t-.5*lag)-p.v.y)
+      buf[k+2]=-p.v.z*lag
+      buf[k+4]=ring>=0 ? .072+.51*ring : p.width
+      buf[k+5]=p.strength*(ring>=0 ? .76*(1-ring)*(1-ring) : Math.min(1,t*22))
+      buf[k+6]=ring>=0 ? ring : -1
+      buf[k+12]=p.p.x+p.v.x*t
+      buf[k+13]=ring>=0 ? surfaceY : p.p.y+t*(p.v.y-.5*gravity*t)
+      buf[k+14]=p.p.z+p.v.z*t
+      buf[k+15]=1
+    }
+    rain.count=count
+    rain.visible=count>0
+    if (count) rain.instanceMatrix.needsUpdate=true
   }
 
   function draw() {
@@ -507,45 +722,8 @@ window.createSeaScene = function (root, state, context) {
         count++
       }
     }
-    const chest = contact()
-    // Reuse the existing spray draw call. The largest burst uses 216 of
-    // 240 slots, leaving capacity for twenty narrow streaks and beads.
-    const since = t - bursts[0]
-    if (since > .17 && since < 7.) {
-      for (let i=0; i<runoff.length; i++) {
-        const drip = runoff[i]
-        const start = since - .17 - .034*i
-        if (start < 0) continue
-        const cycle = Math.floor(start / drip.period)
-        const age = start - cycle * drip.period
-        if (cycle !== drip.cycle) {
-          drip.cycle = cycle
-          if (i < 12) {
-            drip.start.copy(joints[1+i%2].local)
-            drip.start.x += .067*Math.cos(i*2.4)
-            drip.start.z += .049*Math.sin(i*1.9)
-            drip.start.y -= .054
-          } else {
-            drip.start.copy(chest)
-            drip.start.x += .56*Math.sin(i*2.4)
-            drip.start.y -= .79+.45*Math.sin(i*1.65)
-            drip.start.z += .48+.18*Math.cos(i)
-          }
-        }
-        const y = drip.start.y - age*(.68+7.4*age)
-        if (y < -.305 || age > .6) continue
-        const fade = Math.min(1,age*20,(y+.305)*9,(drip.period-age)*15)
-        const wet = 1-THREE.MathUtils.smoothstep(since,1.,7.)
-        drop.position.set(drip.start.x,y,drip.start.z)
-        drop.scale.set(.009+.013*wet,.04+.17*wet+age*.072,1)
-        drop.rotation.z = 0
-        drop.updateMatrix()
-        drops.setMatrixAt(count,drop.matrix)
-        atlas.setXYZW(count,.875,.875,.125,.125)
-        fades.setX(count,.71*fade*wet)
-        count++
-      }
-    }
+    contact()
+    drain(t-bursts[0])
     drops.count = count
     drops.visible = count > 0
     if (count) drops.instanceMatrix.needsUpdate = atlas.needsUpdate = fades.needsUpdate = true
